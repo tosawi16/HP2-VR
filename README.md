@@ -5,6 +5,8 @@ running on **HP2 Extended** (the community-updated version of the game on the M2
 Play the game in first person through your headset: look around with your head, walk with the stick,
 and cast spells by pointing Harry's wand with your right controller.
 
+[![Harry Potter and the Chamber of Secrets (2002) VR Mod](https://img.youtube.com/vi/dd3lI-rhm6U/maxresdefault.jpg)](https://www.youtube.com/watch?v=dd3lI-rhm6U)
+
 ## Features
 - **True stereo, first person** from Harry's eyes; the view follows your headset.
 - **Tracked hands**: Harry's own hands, with the wand in the right hand. On the left hand, grip and trigger close the fingers.

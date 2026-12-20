@@ -7,8 +7,14 @@ class VRLink extends UdpLink transient;
 #exec MESH MODELIMPORT MESH=VRHandGrip MODELFILE=Models\VRHandGrip.psk
 #exec MESH MODELIMPORT MESH=VRHandIndex MODELFILE=Models\VRHandIndex.psk
 #exec MESH MODELIMPORT MESH=VRHandFist MODELFILE=Models\VRHandFist.psk
+// A fully masked (see-through) texture: VRConsole swaps it in for the cinema borders while the view is in VR.
+#exec TEXTURE IMPORT NAME=VRClear FILE=Models\VRClear.bmp FLAGS=2 MIPS=OFF
 
 var VRProp HandL,HandR,Stick;
+// Pose for the camera just prepared by UpdateView. DrawWorld is still using the previous camera.
+var vector GripL,GripR,WandBase;
+var rotator LeftRot,RightRot;
+var bool HandsPending,HideWand;
 var int Flags,SequenceId,PoseData[18];
 var float Age;
 var bool HavePacket,InView,NewPacket;
@@ -41,6 +47,35 @@ var vector SeqPos;
 var vector GripPoint;
 // Wand, Open, Grip, Index, Fist (see the #exec lines above).
 var Mesh HandMeshes[5];
+// Controller buttons held (1 A, 2 X, 4 right trigger) now and on the last packet.
+var int Buttons,OldButtons;
+// Spell lesson arrows from the right stick (HP2VR.exe): a count and the last direction (0 up, 1 down, 2 left, 3 right).
+var int Arrows,NewArrows,ArrowDir,LessonKeySet;
+var bool ArrowPending,InLesson;
+// Full frames (Sequential=2 from HP2VR.exe): hp2vrhook.dll draws both eyes in one pass from the view sent to it every tick.
+var bool FullActive,ViewSent;
+// A story cinematic is shown on the 2D screen (see IsStory); the Flying Car level is skipped once (see SkipFlyingCar).
+var bool Story,SkipDone;
+// The wand's direction (VRConsole draws the vendor menu's pointer from it); VendorPick: 1 Yes, 2 No, 0 neither.
+var rotator WandRot;
+var bool WandShown;
+var int VendorPick,WandU,WandT;
+var bool VendorShown;
+// Console mouse positions over the vendor bar's Yes and No buttons, found once per offer.
+var bool VendorFound;
+// An answer is held for a few ticks with the mouse kept on its button: the game reads it in PlayerInput, after the
+// console's UWindow pass has put the mouse back to the Windows cursor (Game.log: over the button at the press, yet no
+// answer). ReplyX/ReplyY are where the mouse must stay; VRConsole puts it back after each render.
+var int ReplyTicks;
+var float ReplyX,ReplyY;
+var float YesX,YesY,NoX,NoY;
+// Climbing draws Harry invisibly instead of not at all (see UpdateView).
+var bool Climbing;
+var ERenderStyle OldStyle;
+var float OldGlow,OldOpacity;
+// Smoothed floor height for the view (see UpdateView).
+var float SmoothZ;
+var bool SmoothValid;
 
 function AdjustSpeed(Harry H,int Percent)
 {
@@ -139,6 +174,201 @@ function SteerCar(FlyingCarHarry C)
     if (C.bInvertBroomPitch) C.aJoyBroomPitch=-C.aJoyBroomPitch;
 }
 
+// A: Flying Car and broom boost. X: next duel spell. Set only when a button changes, so keyboard and gamepad keep working.
+function GameButtons(Harry H)
+{
+    local bool A,X;
+    A=(Buttons & 1)!=0;
+    X=(Buttons & 2)!=0;
+    if (A!=((OldButtons & 1)!=0))
+    {
+        if (FlyingCarHarry(H)!=None) H.bCarBoost=byte(A);
+        if (BroomHarry(H)!=None) H.bBroomBoost=byte(A);
+    }
+    // The game switches on release (harry.HandleDuelPlayerInput).
+    if (X!=((OldButtons & 2)!=0) && (H.bInDuelingMode || !X)) H.bDuelCycleSpell=byte(X);
+    Vendor(H);
+    Lesson(H);
+    OldButtons=Buttons;
+}
+
+// Spell lessons: a right stick push presses the lesson's arrow for one tick; SpellLessonTrigger.PlayGame still decides
+// whether it was the right arrow at the right time. Idea from The-Logeen/HP2VR (MIT).
+function Lesson(Harry H)
+{
+    local SpellLessonTrigger L;
+    if (LessonKeySet>0)
+    {
+        H.bSpellLessonUp=0;
+        H.bSpellLessonDown=0;
+        H.bSpellLessonLeft=0;
+        H.bSpellLessonRight=0;
+        LessonKeySet=0;
+    }
+    L=HPHud(H.myHUD).managerSpellLesson;
+    if (!ArrowPending) return;
+    ArrowPending=False;
+    if (L==None || !L.IsInState('PlayGame')) return;
+    if (ArrowDir==0) H.bSpellLessonUp=1;
+    else if (ArrowDir==1) H.bSpellLessonDown=1;
+    else if (ArrowDir==2) H.bSpellLessonLeft=1;
+    else H.bSpellLessonRight=1;
+    LessonKeySet=1;
+}
+
+// Vendor offers (Yes/No bar): VRConsole draws them as a floating menu picked with the wand. The game checks its own mouse
+// against the bar, so the console mouse is kept on the button the wand points at and the right trigger answers.
+function Vendor(Harry H)
+{
+    local VendorManager V;
+    local HPConsole Con;
+    local vector L,P;
+    local float S;
+    V=HPHud(H.myHUD).CurrVendorManager;
+    Con=HPConsole(H.Player.Console);
+    if (ReplyTicks>0)
+    {
+        ReplyTicks--;
+        H.bVendorReply=byte(ReplyTicks>0);
+        if (Con!=None) { Con.MouseX=ReplyX; Con.MouseY=ReplyY; }
+        if (ReplyTicks>0) return;
+    }
+    VendorPick=0;
+    VendorShown=V!=None && Con!=None && Con.Root!=None && V.IsInState('VendorTransaction');
+    if (!VendorShown)
+    {
+        VendorFound=False;
+        return;
+    }
+    // The menu (drawn by HP2VR.exe, 2 m = 120 UU ahead of the eyes) in tangents: Yes left, No right, 6 to 15 degrees down.
+    // The pick is where the wand's ray meets the menu: the hand sits below and beside the eyes, so the ray's direction
+    // alone (as before) missed the buttons by about a button's width.
+    L=vector(WandRot)<<ViewFacing;
+    WandU=9999;
+    WandT=9999;
+    if (Stick!=None) P=(Stick.Location-ViewEye)<<ViewFacing;
+    if (WandShown && Stick!=None && L.X>0.2 && P.X<100)
+    {
+        S=(120-P.X)/L.X;
+        WandU=1000*(P.Y+S*L.Y)/120;
+        WandT=1000*(P.Z+S*L.Z)/120;
+        if (WandT<-100 && WandT>-260 && Abs(WandU)>30 && Abs(WandU)<300)
+        {
+            VendorPick=1;
+            if (WandU>0) VendorPick=2;
+        }
+    }
+    // Found again at each press: the HUD's layout (canvas size and origin) changes with the view, and buttons found
+    // for an older layout left the trigger doing nothing.
+    if ((Buttons & 4)!=0 && (OldButtons & 4)==0) VendorFound=False;
+    if (!VendorFound && V.VendorCanvas!=None) VendorFound=FindVendorButtons(V,Con);
+    if (!VendorFound || VendorPick==0) return;
+    Con.MouseX=YesX;
+    Con.MouseY=YesY;
+    if (VendorPick==2)
+    {
+        Con.MouseX=NoX;
+        Con.MouseY=NoY;
+    }
+    if ((Buttons & 4)!=0 && (OldButtons & 4)==0)
+    {
+        H.bVendorReply=1;
+        ReplyTicks=4;
+        ReplyX=Con.MouseX;
+        ReplyY=Con.MouseY;
+        // shortcut: logs each vendor answer while the trigger is being sorted out; drop once it works.
+        Log("HP2VR vendor reply: pick "$VendorPick$" mouse "$int(Con.MouseX)$","$int(Con.MouseY)$" yes "$YesX$","$YesY$" no "$NoX$","$NoY$" over yes "$V.IsMouseOverVendorYes()$" over no "$V.IsMouseOverVendorNo()$" root "$int(Con.Root.WinWidth)$"x"$int(Con.Root.WinHeight));
+    }
+}
+
+// For HP2VR.exe's vendor menu overlay: shown, the answer the wand points at, and the wand's tangents * 1000 (9999 when off
+// the menu). The rest of the HUD is the game's own, drawn into the eyes.
+function string HudLine()
+{
+    if (!VendorShown) return "0 0 9999 9999";
+    return "1 "$VendorPick$" "$WandU$" "$WandT;
+}
+
+// Story cinematics play on HP2VR.exe's 2D screen: Harry captured under both cinema borders, by a scene that plays once.
+// NPC chatter (scenes that can play again) and vendors stay in VR.
+// shortcut: "plays once" stands for "story"; check in game which scenes land on which side.
+function bool IsStory(HPHud Hud)
+{
+    local CutScene C;
+    if (!Hud.bCutSceneMode && !Hud.managerCutScene.bBothBordersActive) return False;
+    if (Hud.CurrVendorManager!=None && Hud.CurrVendorManager.IsInState('VendorTransaction')) return False;
+    foreach AllActors(class'CutScene',C)
+        if (C.bPlaying && C.bPlayOnce) return True;
+    return False;
+}
+
+// The Flying Car level is skipped in VR (there the car is the player's own body): its own exit is taken at once.
+function SkipFlyingCar(Harry H)
+{
+    local TriggerChangeLevel T;
+    if (SkipDone || FlyingCarHarry(H)==None || Level.TimeSeconds<1) return;
+    SkipDone=True;
+    foreach AllActors(class'TriggerChangeLevel',T)
+        if (T.NewMapName!="" && InStr(Caps(T.NewMapName),"STARTUP")<0)
+        {
+            Log("HP2VR: Flying Car level skipped in VR, loading "$T.NewMapName);
+            H.LoadLevel(T.NewMapName);
+            return;
+        }
+    Log("HP2VR: Flying Car level has no exit to skip to");
+}
+
+// Full frames: the head's centre and facing, half the eye distance (UU), the FOV and the frame id, to hp2vrhook.dll.
+// Sent every tick before the frame is drawn; "VIEW 0" stops it (the game then draws its own camera again).
+function SendView(bool On,float FovAngle)
+{
+    local IpAddr A;
+    A=PacketFrom;
+    A.Port=27944;
+    if (!On)
+    {
+        if (ViewSent) SendText(A,"VIEW 0");
+        ViewSent=False;
+        return;
+    }
+    SendText(A,"VIEW "$ViewEye.X$" "$ViewEye.Y$" "$ViewEye.Z$" "$ViewFacing.Pitch$" "$ViewFacing.Yaw$" "$ViewFacing.Roll$" "$(HalfIpd*0.06)$" "$FovAngle$" "$(FrameId & 255));
+    ViewSent=True;
+}
+
+// shortcut: scans the console mouse over the screen (8-unit steps) with the game's own hit test, once per offer; a few ms.
+function bool FindVendorButtons(VendorManager V,HPConsole Con)
+{
+    local float X,Y,SaveX,SaveY,W,H;
+    local bool Yes,No;
+    SaveX=Con.MouseX;
+    SaveY=Con.MouseY;
+    // The whole view, not just the root window: in full frames the root is narrowed to the HUD region while the
+    // buttons sit at its moved origin, outside the root's own size.
+    W=FMax(Con.Root.WinWidth,Con.FrameX/FMax(Con.Root.GUIScale,0.1));
+    H=FMax(Con.Root.WinHeight,Con.FrameY/FMax(Con.Root.GUIScale,0.1));
+    for (Y=0;Y<H && !(Yes && No);Y+=8)
+        for (X=0;X<W;X+=8)
+        {
+            Con.MouseX=X;
+            Con.MouseY=Y;
+            if (!Yes && V.IsMouseOverVendorYes())
+            {
+                Yes=True;
+                YesX=X+4;
+                YesY=Y+4;
+            }
+            if (!No && V.IsMouseOverVendorNo())
+            {
+                No=True;
+                NoX=X+4;
+                NoY=Y+4;
+            }
+        }
+    Con.MouseX=SaveX;
+    Con.MouseY=SaveY;
+    return Yes && No;
+}
+
 // Local turns a mesh inside Base's own frame (rotator + rotator only adds the angles, which twists tilted hands).
 function rotator Compose(rotator Base,rotator Local)
 {
@@ -147,10 +377,24 @@ function rotator Compose(rotator Base,rotator Local)
     return OrthoRotation(X>>Base,Y>>Base,Z>>Base);
 }
 
+function EndClimb(Harry H)
+{
+    if (!Climbing) return;
+    H.Style=OldStyle;
+    H.ScaleGlow=OldGlow;
+    H.Opacity=OldOpacity;
+    Climbing=False;
+}
+
 function Restore(Harry H)
 {
     AdjustSpeed(H,0);
+    SendView(False,0);
+    FullActive=False;
+    HandsPending=False;
     if (!InView) return;
+    EndClimb(H);
+    SmoothValid=False;
     if (H.Cam!=None) H.Cam.Enable('Tick');
     H.DrawType=OldDraw;
     H.FovAngle=OldFov;
@@ -166,17 +410,22 @@ function Restore(Harry H)
 function UpdateView(Harry H,float Delta,string Page)
 {
     local IpAddr From;
-    local string S;
+    local string S,Reply;
     local int I,J,NewYaw,NewJump,NewClick,MoveSpeed,YawStep;
     local int PX,PY;
     local bool Ready,Playing,Scene;
-    local vector Origin,Eye,GripL,GripR;
-    local rotator Body,Facing,RightRot,LeftRot;
+    local vector Origin,Eye;
+    local rotator Body,Facing;
+    local HPHud Hud;
 
     ClickPending=False;
-    // Menus, pause, death and the Flying Car stay on the 2D screen.
-    Ready=Page=="0" && H.Cam!=None && HPHud(H.myHUD)!=None && H.Health>0 &&
-        H.Cam.CameraMode!=CM_FlyingCar && Level.Pauser=="";
+    Hud=HPHud(H.myHUD);
+    Story=Page=="0" && Hud!=None && IsStory(Hud);
+    // During a spell lesson the right stick gives the arrows, so it does not turn the body.
+    InLesson=Hud!=None && Hud.managerSpellLesson!=None && Hud.managerSpellLesson.IsInState('PlayGame');
+    // Menus, pause, death, story cinematics and the Flying Car stay on the 2D screen.
+    Ready=Page=="0" && H.Cam!=None && Hud!=None && H.Health>0 &&
+        H.Cam.CameraMode!=CM_FlyingCar && Level.Pauser=="" && !Story;
     // One-liners and NPC remarks (popup subtitles, Harry free) stay playable.
     Playing=Ready && H.ViewTarget==H.Cam && H.Cam.CameraMode!=CM_CutScene && !HPHud(H.myHUD).bCutSceneMode &&
         !HPHud(H.myHUD).managerCutScene.bBothBordersActive && H.IsInState('PlayerWalking');
@@ -203,6 +452,7 @@ function UpdateView(Harry H,float Delta,string Page)
         if (HavePacket && Age<0.4)
         {
             YawStep=((NewYaw-LastYaw+32768) & 65535)-32768;
+            if (InLesson) YawStep=0;
             if (Playing && InView)
             {
                 H.Cam.rCurrRotation.Yaw+=YawStep;
@@ -237,14 +487,26 @@ function UpdateView(Harry H,float Delta,string Page)
         GripPoint.Z=TakeInt(S)/10.0;
         WandTilt=TakeInt(S);
         Sequential=TakeInt(S);
+        Buttons=TakeInt(S);
+        NewArrows=TakeInt(S);
+        ArrowDir=TakeInt(S);
+        if (HavePacket && NewArrows!=Arrows) ArrowPending=True;
+        Arrows=NewArrows;
         Age=0;
         HavePacket=True;
+        // "seq": 2 full frames, 1 sequential eyes, 0 side-by-side portals (HP2VR.exe sizes the eyes by it).
         // shortcut: state and camera mode in the reply only for HP2VR.log while scenes are being sorted out.
-        if (Ready) SendText(From,"1 "$CanvasInfo$" state "$H.GetStateName()$" cam "$int(H.Cam.CameraMode)$" scene "$int(Scene)$" seq "$int(SeqActive));
-        else SendText(From,Page);
+        // Every reply ends in " #<frame id>": HP2VR.exe sends its next packet only once its latest one is answered, so
+        // packets sent while the game was loading do not stay queued (one is read per tick) and delay every pose after.
+        if (Ready) Reply="1 "$CanvasInfo$" state "$H.GetStateName()$" cam "$int(H.Cam.CameraMode)$" scene "$int(Scene)$" seq "$(2*int(FullActive)+int(SeqActive))$" hud "$HudLine();
+        else if (Story) Reply="C";
+        else Reply=Page;
+        SendText(From,Reply$" #"$FrameId);
     }
+    if (Page=="0" && HavePacket && Age<0.4) SkipFlyingCar(H);
     if (Page=="0" && HavePacket && Age<0.4 && (Flags & 2)!=0 && H.Cam!=None && H.Cam.CameraMode==CM_FlyingCar)
         SteerCar(FlyingCarHarry(H));
+    if (Page=="0" && HavePacket && Age<0.4 && HPHud(H.myHUD)!=None) GameButtons(H);
     if (!Ready || !HavePacket || Age>0.4)
     {
         Restore(H);
@@ -279,11 +541,40 @@ function UpdateView(Harry H,float Delta,string Page)
         BodyYaw=H.Cam.rCurrRotation.Yaw;
     }
     if (J>0) AdjustSpeed(H,MoveSpeed);
-    H.DrawType=DT_None;
+    // Climbing moves Harry onto the ledge by the climb animation's root motion, which an undrawn mesh skipped: he only
+    // rose and fell back (confirmed in game). While climbing he is drawn, but additive at 1% opacity: the glow alone
+    // still showed a see-through Harry.
+    // shortcut: not 0% in case the renderer skips fully transparent meshes (and their root motion); check in game.
+    if (H.IsInState('Mounting') || H.IsInState('MountFinish'))
+    {
+        if (!Climbing)
+        {
+            OldStyle=H.Style;
+            OldGlow=H.ScaleGlow;
+            OldOpacity=H.Opacity;
+            Climbing=True;
+        }
+        H.DrawType=OldDraw;
+        H.Style=STY_Translucent;
+        H.ScaleGlow=0;
+        H.Opacity=0.01;
+    }
+    else
+    {
+        EndClimb(H);
+        H.DrawType=DT_None;
+    }
     if (OldWeapon!=None) OldWeapon.bHidden=True;
     Body.Yaw=BodyYaw;
     Origin=H.Location;
-    Origin.Z+=H.BaseEyeHeight;
+    // Stair steps lift or drop Harry at once; the view glides after him instead (about 0.3 s per step), like on a ramp.
+    // Jumps, falls and anything over 64 UU (teleports, level parts) still move the view at once.
+    if (H.Physics==PHYS_Walking && SmoothValid && Abs(Origin.Z-SmoothZ)<64)
+        SmoothZ+=(Origin.Z-SmoothZ)*FMin(1,Delta*10);
+    else
+        SmoothZ=Origin.Z;
+    SmoothValid=True;
+    Origin.Z=SmoothZ+H.BaseEyeHeight;
     Eye=Origin+(OffsetAt(0)>>Body);
     if (!FastTrace(Eye,Origin)) Eye=Origin;
     Facing=Body+FacingAt(0);
@@ -291,7 +582,16 @@ function UpdateView(Harry H,float Delta,string Page)
     ViewFacing=Facing;
     // Sequential eyes (Sequential=1 in HP2VR.ini): the game's own view draws the left and right eye on alternate frames.
     // Portals draw meshes over nearer walls; the game's view does not. Scenes keep the portals (the script owns the camera).
-    SeqActive=Sequential!=0 && Playing;
+    SeqActive=Sequential==1 && Playing;
+    // Full frames (HP2VR.exe sends 2 when hp2vrhook.dll hooked the engine): every frame is drawn once per eye from this
+    // view, in play and in scenes alike; the game camera stays free for aiming and for the scene's script.
+    if (Fov>0)
+    {
+        H.FovAngle=Fov/100.0;
+        H.DesiredFOV=H.FovAngle;
+    }
+    FullActive=Sequential==2;
+    SendView(FullActive,H.FovAngle);
     if (SeqActive)
     {
         // The game draws a frame from the camera placed one update earlier (measured: the tagged eye was the other one),
@@ -303,29 +603,70 @@ function UpdateView(Harry H,float Delta,string Page)
         SeqPos=Eye+((vect(0,0.06,0)*HalfIpd*(SeqEye*2-1))>>Facing);
         if (!FastTrace(SeqPos,Eye)) SeqPos=Eye;
     }
-    if (Fov>0)
-    {
-        H.FovAngle=Fov/100.0;        H.DesiredFOV=H.FovAngle;
-    }
-    HandL.bHidden=(Flags & 1)==0;
-    HandR.bHidden=(Flags & 2)==0;
-    Stick.bHidden=HandR.bHidden || (Flags & 4)==0;
     GripL=Origin+(OffsetAt(6)>>Body);
     GripR=Origin+(OffsetAt(12)>>Body);
     LeftRot=Body+FacingAt(6);
     RightRot=Body+FacingAt(12);
+    WandRot=RightRot;
+    WandShown=(Flags & 2)!=0;
     if (DebugMarks>=3)
     {
         // Hand test: both controllers 30 cm in front of the eyes, pointing straight ahead (3) or to the right (4, side view).
-        HandL.bHidden=False;
-        HandR.bHidden=False;
-        Stick.bHidden=False;
         GripL=Eye+(vect(30,-10,-6)>>Facing);
         GripR=Eye+(vect(30,10,-6)>>Facing);
         LeftRot=Facing;
         if (DebugMarks==4) LeftRot=Compose(Facing,rot(0,16384,0));
         RightRot=LeftRot;
     }
+    // Keep aiming on the current controller sample. Only the visible actors wait for the matching camera.
+    HideWand=DebugMarks<3 && (Flags & 6)!=6;
+    WandBase=GripR-vector(RightRot)*4;
+    HandsPending=True;
+    if (!FullActive && !SeqActive) ApplyHandPose(); // DrawPortal uses this tick's ViewEye.
+    // The eyes are drawn from ViewEye/ViewFacing; the game camera only steers spell targeting, so it follows the wand while aiming.
+    if (Playing)
+    {
+        // With full frames hp2vrhook.dll draws from this camera when it sits on the eye (the VIEW packet can be a tick
+        // old), so it stays on the eye while aiming too; aiming then steers only the trace, as with sequential eyes.
+        if (SeqActive)
+        {
+            H.Cam.SetLocation(SeqPos);
+            H.Cam.SetRotation(Facing);
+        }
+        else if (H.bIsAiming && !HideWand && !FullActive)
+        {
+            H.Cam.SetLocation(GripR);
+            H.Cam.SetRotation(RightRot);
+        }
+        else
+        {
+            H.Cam.SetLocation(Eye);
+            H.Cam.SetRotation(Facing);
+        }
+        // Spells fly from WeaponLoc+20*Z(WeaponRot) and the charge glow sits at WeaponLoc-20*Z; Harry's hidden mesh no longer updates them.
+        // WeaponLoc at the VR wand tip (the wand is about 20 units): the spell starts just ahead of it, the glow at the handle.
+        H.WeaponRot=Compose(RightRot,rot(-16384,0,0));
+        H.WeaponLoc=WandBase+vector(RightRot)*20;
+        // SpellCursor traces from CamTarget along vForward; the camera's own Tick (off in VR) normally updates both.
+        H.Cam.vForward=vector(H.Cam.Rotation);
+        if (H.Cam.CamTarget!=None) H.Cam.CamTarget.SetLocation(H.Cam.Location);
+        // With sequential eyes the camera is the view, so aiming steers only the trace (from the wand, along it).
+        if ((SeqActive || FullActive) && H.bIsAiming && !HideWand)
+        {
+            H.Cam.vForward=vector(RightRot);
+            if (H.Cam.CamTarget!=None) H.Cam.CamTarget.SetLocation(GripR);
+        }
+    }
+}
+
+// In full and sequential modes the engine takes the camera before Console.Tick, then draws the
+// world after Tick. Leave the three actors together at the captured pose until that draw finishes.
+function ApplyHandPose()
+{
+    HandsPending=False;
+    HandL.bHidden=DebugMarks<3 && (Flags & 1)==0;
+    HandR.bHidden=DebugMarks<3 && (Flags & 2)==0;
+    Stick.bHidden=HideWand;
     // The mesh (VRHand.psk) is a right fist: forearm-to-knuckles along +Y, palm facing +X, thumb side +Z,
     // and a wand through the fist runs along +Z. Mirroring X makes the left hand.
     // HandFix turns it into the controller frame, WandTilt then pitches it so the wand, leaving the fist
@@ -342,40 +683,8 @@ function UpdateView(Harry H,float Delta,string Page)
     HandL.SetLocation(GripL-((GripPoint*vect(-1,1,1))>>HandL.Rotation));
     HandR.SetLocation(GripR-(GripPoint>>HandR.Rotation));
     // WandMesh runs along local -Z from the handle; the handle sits just behind the fist.
-    Stick.SetLocation(GripR-vector(RightRot)*4);
+    Stick.SetLocation(WandBase);
     Stick.SetRotation(Compose(RightRot,rot(16384,0,0)));
-    // The eyes are drawn from ViewEye/ViewFacing; the game camera only steers spell targeting, so it follows the wand while aiming.
-    if (Playing)
-    {
-        if (SeqActive)
-        {
-            H.Cam.SetLocation(SeqPos);
-            H.Cam.SetRotation(Facing);
-        }
-        else if (H.bIsAiming && !Stick.bHidden)
-        {
-            H.Cam.SetLocation(GripR);
-            H.Cam.SetRotation(RightRot);
-        }
-        else
-        {
-            H.Cam.SetLocation(Eye);
-            H.Cam.SetRotation(Facing);
-        }
-        // Spells fly from WeaponLoc+20*Z(WeaponRot) and the charge glow sits at WeaponLoc-20*Z; Harry's hidden mesh no longer updates them.
-        // WeaponLoc at the VR wand tip (the wand is about 20 units): the spell starts just ahead of it, the glow at the handle.
-        H.WeaponRot=Compose(RightRot,rot(-16384,0,0));
-        H.WeaponLoc=Stick.Location+vector(RightRot)*20;
-        // SpellCursor traces from CamTarget along vForward; the camera's own Tick (off in VR) normally updates both.
-        H.Cam.vForward=vector(H.Cam.Rotation);
-        if (H.Cam.CamTarget!=None) H.Cam.CamTarget.SetLocation(H.Cam.Location);
-        // With sequential eyes the camera is the view, so aiming steers only the trace (from the wand, along it).
-        if (SeqActive && H.bIsAiming && !Stick.bHidden)
-        {
-            H.Cam.vForward=vector(RightRot);
-            if (H.Cam.CamTarget!=None) H.Cam.CamTarget.SetLocation(GripR);
-        }
-    }
 }
 
 event Destroyed()
@@ -385,4 +694,11 @@ event Destroyed()
     if (HandR!=None) HandR.Destroy();
     if (Stick!=None) Stick.Destroy();
     Super.Destroyed();
+}
+
+// Menus pause the level, and a paused level ticks no actors: without this the UDP link reads nothing in menus,
+// so HP2VR.exe never learns a menu is open and its wand pointer (and VR Options) stay off.
+defaultproperties
+{
+    bAlwaysTick=True
 }

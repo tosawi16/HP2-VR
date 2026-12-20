@@ -1,0 +1,19 @@
+{
+  "controller_type": "knuckles",
+  "name": "HP2 VR - Index",
+  "description": "HP2 VR default: left stick walks (click to sprint), right stick turns, right trigger casts, a jumps and boosts, a switches the duel spell.",
+  "bindings": {
+    "/actions/main": {
+      "sources": [
+        { "path": "/user/hand/right/input/b", "mode": "button", "inputs": { "click": { "output": "/actions/main/in/pause" } } },
+        { "path": "/user/hand/left/input/thumbstick", "mode": "joystick", "inputs": { "position": { "output": "/actions/main/in/move" }, "click": { "output": "/actions/main/in/sprint" } } },
+        { "path": "/user/hand/right/input/thumbstick", "mode": "joystick", "inputs": { "position": { "output": "/actions/main/in/turn" } } },
+        { "path": "/user/hand/right/input/trigger", "mode": "trigger", "inputs": { "pull": { "output": "/actions/main/in/cast" } } },
+        { "path": "/user/hand/left/input/trigger", "mode": "trigger", "inputs": { "pull": { "output": "/actions/main/in/left_trigger" } } },
+        { "path": "/user/hand/right/input/a", "mode": "button", "inputs": { "click": { "output": "/actions/main/in/jump" } } },
+        { "path": "/user/hand/left/input/a", "mode": "button", "inputs": { "click": { "output": "/actions/main/in/spell" } } },
+        { "path": "/user/hand/left/input/grip", "mode": "grab", "inputs": { "grab": { "output": "/actions/main/in/left_grip" } } }
+      ]
+    }
+  }
+}

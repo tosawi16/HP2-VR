@@ -1,7 +1,7 @@
 #pragma once
 static void renderUI(HDC dc,unsigned* pixels,int width,int height,Bridge& b,bool stereo){
  auto &ui=b.ui;auto &cfg=b.cfg;
- if(b.menu){
+ if(b.menu||b.launcher){
   int w=stereo?width/2:width,h=height;
   const COLORREF gold=RGB(255,210,121),ivory=RGB(250,244,225);
   auto box=[&](double x,double y,double right,double bottom,COLORREF color){
@@ -41,6 +41,37 @@ static void renderUI(HDC dc,unsigned* pixels,int width,int height,Bridge& b,bool
  }
  // The motion vignette is a head-locked overlay (main.cpp), not drawn here.
  for(int i=0;i<width*height;i++)pixels[i]|=0xff000000u;
+}
+// Vendor menu texture (RGBA, w x h, see HudState): the vendor's Yes/No below the centre, the one the wand points at lit.
+// No wand dot: redrawing the overlay for every wand move (SetOverlayRaw ~30 times a second) made the menu flicker.
+// Health, spells and bars are the game's own HUD now (the user wanted the game's HUD, not drawn copies).
+static void drawHud(const HudState& s,unsigned char* rgba,int w,int h){
+ static HDC dc=CreateCompatibleDC(nullptr);static unsigned* px=nullptr;static HBITMAP bmp=nullptr;static int bw=0,bh=0;
+ if(!bmp||bw!=w||bh!=h){
+  if(bmp)DeleteObject(bmp);
+  BITMAPINFO bi={};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32};
+  bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&px,nullptr,0);SelectObject(dc,bmp);bw=w;bh=h;
+ }
+ const COLORREF key=RGB(255,0,255),gold=RGB(255,210,121);
+ auto fill=[&](int l,int t,int r,int b,COLORREF c){RECT rc={l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&rc,(HBRUSH)GetStockObject(DC_BRUSH));};
+ fill(0,0,w,h,key);
+ auto at=[&](double u,double t,int& x,int& y){hudPixel(u,t,w,x,y);};
+ auto font=CreateFontA(-h/16,0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,NONANTIALIASED_QUALITY,0,"Segoe UI");
+ auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
+ if(s.vendor){
+  const char* labels[2]={"Yes","No"};
+  for(int i=0;i<2;i++){
+   int l,t,r,b;at(i?.03:-.30,-.10,l,t);at(i?.30:-.03,-.26,r,b);
+   bool lit=s.pick==i+1;
+   fill(l,t,r,b,lit?gold:RGB(120,90,50));fill(l+3,t+3,r-3,b-3,lit?RGB(38,90,97):RGB(18,32,51));
+   RECT rc={l,t,r,b};SetTextColor(dc,lit?RGB(250,244,225):gold);DrawTextA(dc,labels[i],-1,&rc,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+  }
+ }
+ SelectObject(dc,old);DeleteObject(font);GdiFlush();
+ for(int i=0;i<w*h;i++){
+  unsigned p=px[i]&0xffffff;unsigned char* o=rgba+4*i;
+  o[0]=(p>>16)&255;o[1]=(p>>8)&255;o[2]=p&255;o[3]=p==0xff00ffu?0:235;
+ }
 }
 // Vignette texture: clear centre, dark ring, for an overlay spanning tangent +-1.6 at 1 m (RGBA).
 static void vignette(unsigned char* rgba,int n){

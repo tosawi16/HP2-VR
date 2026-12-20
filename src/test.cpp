@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include "portalfix.h"
+#include "turn.h"
 static unsigned long testFlags;static unsigned long seenFlags;static void* seenFrame;
 static void fakeDrawWorld(void*,void* frame){seenFlags=testFlags;seenFrame=frame;}
 static void portalfixTest(){
@@ -18,8 +19,35 @@ static void portalfixTest(){
  testFlags=4;call(&render,&frame);assert(seenFlags==4&&testFlags==4);
  VirtualFree(mem,0,MEM_RELEASE);
 }
+static void hudTest(){
+ char reply[]="clip 1920x1080 state PlayerWalking cam 3 scene 0 seq 0 hud 1 2 120 -150";
+ HudState s;assert(s.parse(reply)&&s.vendor==1&&s.pick==2&&s.u==120&&s.t==-150);
+ assert(!strcmp(reply,"clip 1920x1080 state PlayerWalking cam 3 scene 0 seq 0"));  // the log line keeps no HUD values
+ char none[]="clip 1920x1080 seq 0";assert(!s.parse(none));
+ int x,y;hudPixel(0,0,500,x,y);assert(x==250&&y==175);
+ hudPixel(-.5,.35,500,x,y);assert(x==0&&y==0);
+ hudPixel(.5,-.35,500,x,y);assert(x==500&&y==350);
+}
+static void arrowTest(){
+ StickArrow a;
+ assert(a.update(0,0)<0&&a.update(.5,0)<0);      // resting, half pushed
+ assert(a.update(.9,.1)==3);                      // right
+ assert(a.update(1,0)<0&&a.update(.5,.5)<0);      // held: no repeat until it comes back
+ assert(a.update(.1,0)<0&&a.update(0,.8)==0);     // back to the middle, then up
+ a.update(0,0);assert(a.update(-.8,.3)==2);       // left
+ a.update(0,0);assert(a.update(.2,-.95)==1);      // down
+ a.update(.2,.2);assert(a.update(0,-.8)==1);      // under 30% re-arms
+}
 int main(){
+ hudTest();arrowTest();
  portalfixTest();
+ PressEdge tapEdge;
+ assert(!tapEdge.tap(true,true)&&!tapEdge.tap(false,true));
+ assert(tapEdge.tap(true,true)&&!tapEdge.tap(true,true));
+ assert(!tapEdge.tap(false,false)&&!tapEdge.tap(true,true));
+ assert(!tapEdge.tap(false,true)&&tapEdge.tap(true,true));
+ Ray pointer;pointer.project(.15,-.12,.35,.15,.1,1,16/9.);
+ assert(pointer.valid()&&fabs(pointer.x-(.5+.3975/2.3))<1e-6&&pointer.y<.5);
  Comfort c;
  c.update(true,.1,0,.12,false,.01);assert(!c.keys&&!c.speed&&!c.fade);
  c.update(true,0,1,.9,true,.01);assert(c.keys==1&&c.speed==70&&c.yaw==30&&c.jumps==1&&c.fade>0);
@@ -71,6 +99,26 @@ int main(){
   assert(fitStereo(sq,1,box,2)==2&&box[0][0]==.25f&&box[0][3]==.75f);
   // Quest 2: 44 deg up (bottom 0.966), 55 deg down (top -1.428). Up is the smaller, top part of the picture.
   float q2[2][4]={{-1.376f,.839f,-1.428f,.966f},{-.839f,1.376f,-1.428f,.966f}};
+  vr::HmdMatrix34_t head={};head.m[0][0]=head.m[1][1]=head.m[2][2]=1;head.m[0][3]=.16f;
+  for(double angle:{-.1,0.,.1}){
+   auto predicted=turnPose(head,angle);
+   double expected=angle==0?0:angle-copysign(.0035,angle);
+   assert(fabs(turnAngle(head,predicted,2.56,q2)-expected)<1e-6);
+   assert(turnAngle(head,predicted,1.376,q2)==0);
+   assert(fabs(turnPose(predicted,-angle).m[0][0]-1)<1e-6&&predicted.m[0][3]==head.m[0][3]);
+  }
+  // Cross the old threshold in both directions. No discontinuities or
+  // motion gain at the transition; keep the existing fast-turn margin.
+  double prior=0;
+  for(int i=0;i<=20000;i++){
+   double a=i*.00001;
+   double applied=turnAngle(head,turnPose(head,a),2.56,q2);
+   assert(applied>=prior&&applied-prior<=.0000101);
+   assert(applied<=a+1e-7&&applied<=.18);
+   assert(fabs(applied+turnAngle(head,turnPose(head,-a),2.56,q2))<1e-7);
+   prior=applied;
+  }
+  assert(fabs(prior-.18)<1e-6);
   eyeBounds(q2,1,2,box);
   assert(fabs(box[0][1]-(.5-.966/4))<1e-6&&fabs(box[0][3]-(.5+1.428/4))<1e-6);
   static unsigned px[100*10];

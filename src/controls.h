@@ -1,5 +1,7 @@
 #pragma once
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 // raw: each eye's OpenVR GetProjectionRaw tangents {left,right,top,bottom} (left/top negative).
 // Returns tan(half horizontal FOV) of one symmetric game render at this aspect that covers both eyes;
 // box gets each eye's {uMin,vMin,uMax,vMax} inside that render.
@@ -41,6 +43,16 @@ struct Ray {
   x=.5+(right+t*dx)/2.3;y=.5-(up+t*dy)*aspect/2.3;
  }
 };
+// Require a release after focus or tracking changes. Holding a trigger must
+// never select the next launcher page as it appears under the same pointer.
+struct PressEdge {
+ bool armed=false;
+ bool tap(bool down,bool enabled){
+  bool fire=enabled&&armed&&down;
+  armed=enabled&&!down;
+  return fire;
+ }
+};
 struct Comfort {
  int turn=1,walk=2,shade=2,height=150,sitting=0;
  void align(int* pose)const{
@@ -76,6 +88,35 @@ struct Comfort {
   if(turn<=2&&delta!=0)fade=shade/3.;
  }
 };
+// Spell lesson arrows from the right stick: pushed past 70% it is the lesson's arrow that way (0 up, 1 down, 2 left,
+// 3 right; -1 none), and it must come back under 30% before the next one. The game's own lesson still judges timing and
+// direction. (Wand flicks came first and were impractical to play.)
+struct StickArrow {
+ bool held=false;
+ int update(double x,double y){
+  double m=hypot(x,y);
+  if(m<.3)held=false;
+  if(held||m<.7)return -1;
+  held=true;
+  return fabs(x)>fabs(y)?(x<0?2:3):(y>0?0:1);
+ }
+};
+// Vendor menu from the game's reply (VRLink.HudLine), drawn by HP2VR.exe as a head-locked overlay 2 m ahead.
+// The overlay spans tangent -0.5..0.5 across and -0.35..0.35 up; the vendor buttons match VRLink.Vendor's pick test.
+struct HudState {
+ int vendor=0,pick=0,u=9999,t=9999;
+ bool operator==(const HudState& o)const{return vendor==o.vendor&&pick==o.pick&&u==o.u&&t==o.t;}
+ // reply: the text after "1 "; " hud " and what follows are parsed and cut off. Returns false when there is no HUD part.
+ bool parse(char* reply){
+  char* h=strstr(reply," hud ");if(!h)return false;
+  HudState n;
+  bool ok=sscanf(h+5,"%d %d %d %d",&n.vendor,&n.pick,&n.u,&n.t)==4;
+  *h=0;if(ok)*this=n;return ok;
+ }
+};
+static const double hudU=.5,hudV=.35;
+// Overlay pixel for a tangent (u right, t up) on a texture w wide.
+inline void hudPixel(double u,double t,int w,int& x,int& y){x=int((u+hudU)/(2*hudU)*w);y=int((hudV-t)/(2*hudU)*w);}
 struct Menu {
  bool open=false,held[2]={};
  Ray pointer[2];int clicks=0,cx=0,cy=0;

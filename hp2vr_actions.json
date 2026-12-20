@@ -1,0 +1,34 @@
+{
+  "action_sets": [ { "name": "/actions/main", "usage": "single" } ],
+  "actions": [
+    { "name": "/actions/main/in/pause", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/main/in/move", "type": "vector2", "requirement": "suggested" },
+    { "name": "/actions/main/in/sprint", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/main/in/turn", "type": "vector2", "requirement": "suggested" },
+    { "name": "/actions/main/in/cast", "type": "vector1", "requirement": "suggested" },
+    { "name": "/actions/main/in/jump", "type": "boolean", "requirement": "suggested" },
+    { "name": "/actions/main/in/spell", "type": "boolean", "requirement": "suggested" },
+    { "name": "/actions/main/in/left_trigger", "type": "vector1", "requirement": "optional" },
+    { "name": "/actions/main/in/left_grip", "type": "boolean", "requirement": "optional" }
+  ],
+  "default_bindings": [
+    { "controller_type": "oculus_touch", "binding_url": "hp2vr_bindings_touch.json" },
+    { "controller_type": "knuckles", "binding_url": "hp2vr_bindings_index.json" },
+    { "controller_type": "vive_controller", "binding_url": "hp2vr_bindings_vive.json" }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/main": "HP2 VR",
+      "/actions/main/in/pause": "Game menu (Esc)",
+      "/actions/main/in/move": "Walk",
+      "/actions/main/in/sprint": "Sprint (toggle)",
+      "/actions/main/in/turn": "Turn / spell lesson arrows",
+      "/actions/main/in/cast": "Cast spell / menu click (wand hand)",
+      "/actions/main/in/jump": "Jump, Flying Car and broom boost",
+      "/actions/main/in/spell": "Next duel spell",
+      "/actions/main/in/left_trigger": "Left index finger / menu click",
+      "/actions/main/in/left_grip": "Left hand grip"
+    }
+  ]
+}

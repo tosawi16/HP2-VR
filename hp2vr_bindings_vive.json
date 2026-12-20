@@ -1,0 +1,18 @@
+{
+  "controller_type": "vive_controller",
+  "name": "HP2 VR - Vive",
+  "description": "HP2 VR default: left stick walks (click to sprint), right stick turns, right trigger casts, trackpad jumps and boosts, application_menu switches the duel spell.",
+  "bindings": {
+    "/actions/main": {
+      "sources": [
+        { "path": "/user/hand/left/input/trackpad", "mode": "trackpad", "inputs": { "position": { "output": "/actions/main/in/move" }, "click": { "output": "/actions/main/in/sprint" } } },
+        { "path": "/user/hand/right/input/trackpad", "mode": "trackpad", "inputs": { "position": { "output": "/actions/main/in/turn" } } },
+        { "path": "/user/hand/right/input/trigger", "mode": "trigger", "inputs": { "pull": { "output": "/actions/main/in/cast" } } },
+        { "path": "/user/hand/left/input/trigger", "mode": "trigger", "inputs": { "pull": { "output": "/actions/main/in/left_trigger" } } },
+        { "path": "/user/hand/right/input/trackpad", "mode": "button", "inputs": { "click": { "output": "/actions/main/in/jump" } } },
+        { "path": "/user/hand/left/input/application_menu", "mode": "button", "inputs": { "click": { "output": "/actions/main/in/spell" } } },
+        { "path": "/user/hand/left/input/grip", "mode": "button", "inputs": { "click": { "output": "/actions/main/in/left_grip" } } }
+      ]
+    }
+  }
+}

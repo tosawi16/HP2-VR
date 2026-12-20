@@ -7,12 +7,16 @@
 #include <stdio.h>
 #include <wchar.h>
 #include <algorithm>
+#include <math.h>
+#include <DirectXPackedVector.h>
 #include <chrono>
 #include "openvr.h"
 #include "vrinput.h"
 #include "display.h"
 #include "wgc.h"
 #include "portalfix.h"
+#include "sharedframe.h"
+#include "turn.h"
 using namespace vr;
 static int opt(const char* key,int def,int lo,int hi){
  int n=GetPrivateProfileIntA("HP2VR",key,def,".\\HP2VR.ini");
@@ -30,6 +34,8 @@ static bool game(HWND w){
  return name && !_wcsicmp(name+1,L"Game.exe");
 }
 struct Capture{
+ TurnPass turn;
+ bool paired=false;
  ID3D11Device* device=nullptr; ID3D11DeviceContext* ctx=nullptr;
  ID3D11Texture2D* tex=nullptr;
  ID3D11Texture2D* eyes[2]={};bool have[2]={};HmdMatrix34_t pose[2]={}; HDC dc=CreateCompatibleDC(nullptr); HBITMAP bmp=nullptr; HGDIOBJ old=nullptr;
@@ -38,31 +44,78 @@ struct Capture{
  // and only the 88x8 tag is read back. BitBlt stays for untagged frames (the 2D screen's menus are drawn on the CPU).
  WindowCapture wgc; ID3D11Texture2D* stage=nullptr; ULONGLONG retryAt=0; int lastGrab=-1;
  // Tag of the newest window image, its eyes copied when tagged; -1 untagged, -3 capture unusable.
+ // Frames shared by hp2vrhook.dll inside the game (no desktop compositor in between); window capture while they are not coming.
+ SharedReader shared;ID3D11Texture2D* stage16=nullptr;
+ // Eye textures follow the source: BGRA from window capture, linear FP16 from the game's own frames.
+ DXGI_FORMAT eyeFormat=DXGI_FORMAT_B8G8R8A8_UNORM;
+ bool eyesAs(DXGI_FORMAT f){
+  if(f==eyeFormat&&eyes[0])return true;
+  turn.reset();paired=false;
+  D3D11_TEXTURE2D_DESC d={};d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+  d.Format=f;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+  for(int e=0;e<2;e++){if(eyes[e])eyes[e]->Release();eyes[e]=nullptr;have[e]=false;}
+  eyeFormat=f;
+  return SUCCEEDED(device->CreateTexture2D(&d,nullptr,&eyes[0]))&&SUCCEEDED(device->CreateTexture2D(&d,nullptr,&eyes[1]));
+ }
  int grab(HWND w,POINT at,Bridge& bridge){
-  if(wgc.window!=w){
-   if(GetTickCount64()<retryAt)return -3;
-   retryAt=GetTickCount64()+2000;
-   static int said=-1;int ok=wgc.start(device,w);
-   if(said!=ok){said=ok;puts(ok?"Capture: Windows Graphics Capture":"Capture: Windows Graphics Capture unavailable, using BitBlt");}
-   if(!ok)return -3;
+  ID3D11Texture2D* screen=shared.next(device,ctx,w);
+  int x=0,y=0;
+  static int said=-1;
+  if(shared.live()){
+   if(said!=2){said=2;puts("Capture: shared frames from the game");}
+   if(wgc.window)wgc.stop();
+   if(!screen)return lastGrab;
+  }else{
+   if(wgc.window!=w){
+    if(GetTickCount64()<retryAt)return -3;
+    retryAt=GetTickCount64()+2000;
+    int ok=wgc.start(device,w);
+    if(said!=ok){said=ok;puts(ok?"Capture: Windows Graphics Capture":"Capture: Windows Graphics Capture unavailable, using BitBlt");}
+    if(!ok)return -3;
+   }
+   screen=wgc.next();
+   if(!screen)return wgc.window?lastGrab:-3;
+   // The image covers the window's visible frame; the game draws in its client area.
+   RECT fb={};DwmGetWindowAttribute(w,DWMWA_EXTENDED_FRAME_BOUNDS,&fb,sizeof(fb));
+   x=at.x-fb.left;y=at.y-fb.top;
   }
-  if(!stage){
-   D3D11_TEXTURE2D_DESC d={};d.Width=88;d.Height=8;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
-   d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-   if(FAILED(device->CreateTexture2D(&d,nullptr,&stage)))return -3;
-  }
-  ID3D11Texture2D* screen=wgc.next();
-  if(!screen)return wgc.window?lastGrab:-3;
-  // The image covers the window's visible frame; the game draws in its client area.
-  RECT fb={};DwmGetWindowAttribute(w,DWMWA_EXTENDED_FRAME_BOUNDS,&fb,sizeof(fb));
   D3D11_TEXTURE2D_DESC sd;screen->GetDesc(&sd);
-  int x=at.x-fb.left,y=at.y-fb.top;
   if(x<0||y<0||x+width>int(sd.Width)||y+height>int(sd.Height))return lastGrab=-1;
+  if(!eyesAs(sd.Format))return lastGrab=-1;
+  if(shared.live()&&shared.eyes==2&&shared.tag>=0&&width<=int(shared.hdr->width)){
+   // Full frames: the left eye in the left half, the right eye in the right half, drawn for the frame id the hook
+   // passed along (no tag in the picture: the game's HUD is drawn over the middle of it).
+   for(int e=0;e<2;e++){
+    UINT x0=e*shared.hdr->width;D3D11_BOX half={x0,0,0,x0+UINT(width),UINT(height),1};
+    ctx->CopySubresourceRegion(eyes[e],0,0,0,0,screen,0,&half);have[e]=true;pose[e]=bridge.sent[shared.tag&255];
+   }
+   paired=true;return lastGrab=shared.tag&255;
+  }
+  bool half=sd.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
+  ID3D11Texture2D*& st=half?stage16:stage;
+  if(!st){
+   D3D11_TEXTURE2D_DESC d={};d.Width=88;d.Height=8;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+   d.Format=sd.Format;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+   if(FAILED(device->CreateTexture2D(&d,nullptr,&st)))return -3;
+  }
   D3D11_BOX b={UINT(x),UINT(y),0,UINT(x+88),UINT(y+8),1};
-  ctx->CopySubresourceRegion(stage,0,0,0,0,screen,0,&b);
+  ctx->CopySubresourceRegion(st,0,0,0,0,screen,0,&b);
   int tag=-1;D3D11_MAPPED_SUBRESOURCE m;
-  if(SUCCEEDED(ctx->Map(stage,0,D3D11_MAP_READ,0,&m))){tag=readTag((unsigned*)m.pData,int(m.RowPitch/4),8);ctx->Unmap(stage,0);}
+  if(SUCCEEDED(ctx->Map(st,0,D3D11_MAP_READ,0,&m))){
+   if(half){
+    // Linear FP16: the tag's white and black blocks are 1.0 and 0.0; readTag only looks at green.
+    unsigned px[88*8];
+    for(int r=0;r<8;r++)for(int i=0;i<88;i++){
+     float g=DirectX::PackedVector::XMConvertHalfToFloat(((unsigned short*)((char*)m.pData+r*m.RowPitch))[i*4+1]);
+     // Back to display gamma, so the tag reads through fades exactly as from a window capture.
+     px[r*88+i]=unsigned(powf(std::clamp(g,0.f,1.f),1/2.2f)*255+.5f)<<8;
+    }
+    tag=readTag(px,88,8);
+   }else tag=readTag((unsigned*)m.pData,int(m.RowPitch/4),8);
+   ctx->Unmap(st,0);
+  }
   if(tag>=0){
+   paired=false;
    D3D11_BOX all={UINT(x),UINT(y),0,UINT(x+width),UINT(y+height),1};
    int e=(tag>>8)&1;  // eye bit: 1 only for the right eye of sequential frames
    ctx->CopySubresourceRegion(eyes[e],0,0,0,0,screen,0,&all);ctx->Flush();
@@ -83,9 +136,12 @@ struct Capture{
   return dc && SUCCEEDED(hr);
  }
  void clear(){
+  turn.reset();paired=false;
   if(tex){tex->Release();tex=nullptr;}
   for(int e=0;e<2;e++){if(eyes[e])eyes[e]->Release();eyes[e]=nullptr;have[e]=false;}
   if(stage){stage->Release();stage=nullptr;}
+  if(stage16){stage16->Release();stage16=nullptr;}
+  eyeFormat=DXGI_FORMAT_B8G8R8A8_UNORM;
   if(bmp){SelectObject(dc,old);DeleteObject(bmp);bmp=nullptr;}
  }
  ~Capture(){clear();wgc.stop();if(dc)DeleteDC(dc);if(ctx)ctx->Release();if(device)device->Release();}
@@ -106,7 +162,7 @@ struct Capture{
       FAILED(device->CreateTexture2D(&d,nullptr,&eyes[1])))return -2;
   }
   POINT at={0,0};ClientToScreen(w,&at);
-  {int tag=grab(w,at,bridge);if(tag>=0)return tag;}
+  if(!bridge.launcher){int tag=grab(w,at,bridge);if(tag>=0)return tag;}
   lastGrab=-1;
   // Copy from the screen, not the window DC: a DX11 window's DC only holds its last GDI image (the launcher).
   HDC src=GetDC(nullptr);
@@ -115,12 +171,13 @@ struct Capture{
   ReleaseDC(nullptr,src);if(!ok)return -2;
   GdiFlush();
   auto pixels=(unsigned*)bits;
-  int tag=readTag(pixels,width,height);
+  int tag=bridge.launcher?-1:readTag(pixels,width,height);
   renderUI(dc,pixels,width,height,bridge,stereo&&tag<0);
   // A tagged frame holds both eyes side by side; keep it apart from the overlay texture.
   int e=tag>=0?(tag>>8)&1:0;
+  if(tag>=0&&!eyesAs(DXGI_FORMAT_B8G8R8A8_UNORM))return -2;
   ctx->UpdateSubresource(tag>=0?eyes[e]:tex,0,nullptr,bits,width*4,0);ctx->Flush();
-  if(tag>=0){have[e]=true;pose[e]=bridge.sent[tag&255];}
+  if(tag>=0){paired=false;have[e]=true;pose[e]=bridge.sent[tag&255];}
   return tag;
  }
 };
@@ -129,6 +186,8 @@ static int run(IVRSystem* sys){
  if(!o||o->CreateOverlay("hp2vr.tr.view","HP2 VR",&id)){puts("Overlay unavailable. Close other HP2VR sessions.");return 2;}
  Capture c;
  if(!c.init(sys)){puts("D3D11 device unavailable.");return 3;}
+ if(!c.turn.init(c.device))puts("Turn correction unavailable: using normal SteamVR submission");
+ VRCompositor()->SetTrackingSpace(TrackingUniverseStanding);
  // Motion vignette: a head-locked dark ring 1 m ahead, faded in with the comfort setting while stereo frames show.
  VROverlayHandle_t shade=0;bool shading=false;
  if(!o->CreateOverlay("hp2vr.tr.vignette","HP2 VR vignette",&shade)){
@@ -136,6 +195,39 @@ static int run(IVRSystem* sys){
   HmdMatrix34_t v={};v.m[0][0]=v.m[1][1]=v.m[2][2]=1;v.m[2][3]=-1;
   o->SetOverlayTransformTrackedDeviceRelative(shade,k_unTrackedDeviceIndex_Hmd,&v);o->SetOverlayWidthInMeters(shade,3.2f);
  }
+ // Vendor menu (display.h drawHud): head-locked 2 m ahead, 2 m wide, shown with stereo frames while a vendor's offer is open.
+ // The game's own HUD is drawn into the eyes by the game (full frames shrink its canvas to the middle of the view).
+ VROverlayHandle_t hud=0;bool hudShown=false;HudState hudDrawn;ULONGLONG hudAt=0;
+ const int hudW=500,hudH=int(hudW*hudV/hudU);static unsigned char hudPx[500*350*4];
+ if(!o->CreateOverlay("hp2vr.tr.hud","HP2 VR HUD",&hud)){
+  HmdMatrix34_t v={};v.m[0][0]=v.m[1][1]=v.m[2][2]=1;v.m[2][3]=-2;
+  o->SetOverlayTransformTrackedDeviceRelative(hud,k_unTrackedDeviceIndex_Hmd,&v);o->SetOverlayWidthInMeters(hud,float(4*hudU));
+  o->SetOverlaySortOrder(hud,1);
+ }
+ // Wand cursor on the vendor menu: a 3 cm gold dot where the wand's ray meets it (VRLink.Vendor's WandU/WandT).
+ VROverlayHandle_t cursor=0;bool cursorShown=false;
+ if(!o->CreateOverlay("hp2vr.tr.cursor","HP2 VR wand cursor",&cursor)){
+  static unsigned char dot[32*32*4];
+  for(int y=0;y<32;y++)for(int x=0;x<32;x++){
+   double r=hypot(x-15.5,y-15.5);unsigned char* p=dot+4*(y*32+x);
+   p[0]=255;p[1]=r<9?240:210;p[2]=r<9?200:121;p[3]=r<15?(r<12?255:160):0;  // light centre, gold rim
+  }
+  o->SetOverlayRaw(cursor,dot,32,32,4);o->SetOverlayWidthInMeters(cursor,.03f);o->SetOverlaySortOrder(cursor,2);
+ }else cursor=0;
+ auto hudTo=[&](bool show,const HudState& s){
+  if(!hud)return;
+  show=show&&s.vendor;
+  // Redrawn only when the lit answer changes (see drawHud).
+  if(show&&(!hudShown||s.vendor!=hudDrawn.vendor||s.pick!=hudDrawn.pick)&&GetTickCount64()-hudAt>=30){
+   hudAt=GetTickCount64();hudDrawn=s;drawHud(s,hudPx,hudW,hudH);o->SetOverlayRaw(hud,hudPx,hudW,hudH,4);
+  }
+  if(show!=hudShown){hudShown=show;if(show)o->ShowOverlay(hud);else o->HideOverlay(hud);}
+  // The wand's aim on the menu: only the dot's place changes (no texture upload), so the menu does not flicker.
+  bool aim=show&&cursor&&abs(s.u)<1000&&abs(s.t)<1000;
+  if(aim){HmdMatrix34_t v={};v.m[0][0]=v.m[1][1]=v.m[2][2]=1;v.m[0][3]=2*s.u/1000.f;v.m[1][3]=2*s.t/1000.f;v.m[2][3]=-1.98f;
+   o->SetOverlayTransformTrackedDeviceRelative(cursor,k_unTrackedDeviceIndex_Hmd,&v);}
+  if(aim!=cursorShown){cursorShown=aim;if(aim)o->ShowOverlay(cursor);else o->HideOverlay(cursor);}
+ };
  auto shadeTo=[&](float f){
   if(!shade)return;
   if((f>.005f)!=shading){shading=f>.005f;if(shading)o->ShowOverlay(shade);else o->HideOverlay(shade);}
@@ -144,16 +236,19 @@ static int run(IVRSystem* sys){
  HmdMatrix34_t m={};m.m[0][0]=m.m[1][1]=m.m[2][2]=1;m.m[2][3]=-1.5f;
  if(o->SetOverlayTransformTrackedDeviceRelative(id,k_unTrackedDeviceIndex_Hmd,&m)||
     o->SetOverlayWidthInMeters(id,opt("WidthCm",270,100,450)/100.f))return 4;
- Bridge bridge;
+ Bridge bridge;ID3D11Texture2D* black=nullptr;
+ puts(bridge.actions.init());
  bridge.cfg.turn=opt("Turn",1,0,4);bridge.cfg.walk=opt("Walk",2,0,4);bridge.cfg.shade=opt("Vignette",2,0,3);
  bridge.cfg.height=opt("HeightCm",150,120,200);bridge.cfg.sitting=opt("Sitting",0,0,1);
  bridge.portalScale=opt("PortalScale",1000,100,4000);
  bridge.debugMarks=opt("DebugMarks",0,0,4);
- bridge.sequential=opt("Sequential",0,0,1);
+ // Full frames (FullFrames=1, the default): hp2vrhook.dll makes the game draw both eyes in one pass.
+ // Without the hook's engine hooks it falls back to Sequential (1: alternate frames) or side-by-side portals (0).
+ const int sequentialSetting=opt("Sequential",0,0,1);const bool fullSetting=opt("FullFrames",1,0,1)!=0;
  // shortcut: hand fit read from HP2VR.ini for tuning; hard-code it once the hands look right.
  const char* handKeys[8]={"HandPitch","HandYaw","HandRoll","HandMirror","GripX","GripY","GripZ","WandTilt"};
  for(int i=0;i<8;i++)bridge.handFix[i]=opt(handKeys[i],bridge.handFix[i],i==3?0:-65536,i==3?2:65536);
- bool wasPlay=false;
+ bool wasPlay=false,wasLauncher=false;
  bool sbs=opt("Stereo",0,0,1),shown=false;
  bool keys[3]={};HWND last=nullptr;bool active=false;
  puts("Focus Game.exe. F8 recenter | F9 stereo | F10 exit");
@@ -162,16 +257,21 @@ static int run(IVRSystem* sys){
  auto report=[](const char* s){static char prev[300];if(strcmp(prev,s)){strncpy(prev,s,sizeof(prev)-1);puts(s);}};
  char line[300];ULONGLONG lastTag=0;
  for(;;){
-  if(bridge.play){
-   auto err=VRCompositor()->WaitGetPoses(nullptr,0,nullptr,0);
+  TrackedDevicePose_t renderHead={};
+  if(bridge.play||bridge.cine){
+   auto err=VRCompositor()->WaitGetPoses(&renderHead,1,nullptr,0);
    if(err){snprintf(line,sizeof(line),"SteamVR WaitGetPoses error %d",int(err));report(line);}
   }else Sleep(10);
   VREvent_t event;
   while(sys->PollNextEvent(&event,sizeof(event)))if(event.eventType==VREvent_Quit){sys->AcknowledgeQuit_Exiting();return 0;}
   HWND w=GetForegroundWindow();
+  // The game it served has exited (Quit from the game's menu, or a crash): HP2VR.exe ends with it.
+  static HANDLE gameProc=nullptr;
+  if(gameProc&&WaitForSingleObject(gameProc,0)==WAIT_OBJECT_0){puts("The game has closed: HP2VR exits");break;}
   if(last!=w){last=w;active=game(w);bridge.idle();
    static DWORD fixed=0;DWORD pid=0;GetWindowThreadProcessId(w,&pid);
-   if(active&&pid!=fixed){fixed=pid;puts(portalfix::apply(pid));}}
+   if(active&&pid!=fixed){fixed=pid;puts(portalfix::apply(pid));c.shared.reset();puts(loadHook(pid));
+    if(gameProc)CloseHandle(gameProc);gameProc=OpenProcess(SYNCHRONIZE,FALSE,pid);}}
   bool tapped[3];
   for(int k=0;k<3;k++){bool now=(GetAsyncKeyState(VK_F8+k)&0x8000)!=0;tapped[k]=now&&!keys[k];keys[k]=now;}
   if(tapped[2])break;
@@ -179,7 +279,7 @@ static int run(IVRSystem* sys){
    char title[120]="";GetWindowTextA(w,title,sizeof(title));
    snprintf(line,sizeof(line),"VR paused: the game window is not in front (front: \"%s\")",title);report(line);
    if(shown)o->HideOverlay(id);
-   shadeTo(0);shown=false;bridge.idle();Sleep(35);continue;
+   shadeTo(0);hudTo(false,bridge.hud);shown=false;bridge.idle();Sleep(35);continue;
   }
   RECT area={};GetClientRect(w,&area);
   double aspect=area.bottom?double(area.right)/area.bottom:1.33;
@@ -210,8 +310,15 @@ static int run(IVRSystem* sys){
    }
    pad[k]=down;
   }
-  // Sequential eyes: each eye is the whole window on alternate frames (the game reports "seq 1"); otherwise both side by side.
-  bool seq=strstr(bridge.info," seq 1")!=nullptr;
+  bool full=fullSetting&&c.shared.fullFrames();
+  bridge.sequential=full?2:sequentialSetting;
+  {static int said=-1;int now=full?1:c.shared.live()&&c.shared.hdr->pairFail?2:0;
+   if(now!=said&&c.shared.live()){said=now;
+    puts(now==1?"Full frames: the game draws both eyes in one pass":now==2?"Full frames: the right eye stopped reaching the screen, using portals":
+     fullSetting?"Full frames unavailable (engine hooks missing), using portals":"Full frames off (FullFrames=0)");}}
+  // Each eye is the whole window: full frames ("seq 2", both eyes in one shared frame) and sequential eyes ("seq 1",
+  // alternate frames); otherwise both eyes side by side in one frame.
+  bool seq=strstr(bridge.info," seq 1")!=nullptr||strstr(bridge.info," seq 2")!=nullptr;
   double top=area.bottom>16?8.0/area.bottom:0,eyeAspect=aspect/(seq?1:2)/(1-top)*vPct/100;
   double widen=std::max(1.0,aspect*.75)*hPct/100;
   // Ask for the FOV that, once widened, covers the headset; then crop to what each eye needs.
@@ -227,7 +334,8 @@ static int run(IVRSystem* sys){
   if(strcmp(info,bridge.info)){strcpy(info,bridge.info);printf("Game canvas: %s (window %dx%d)\n",info,int(area.right),int(area.bottom));}
   if(tapped[1])sbs=!sbs;
   auto t0=std::chrono::steady_clock::now();
-  int tag=c.frame(w,bridge,sbs);
+  bool crop=sbs&&!bridge.launcher;
+  int tag=c.frame(w,bridge,crop);
   double grabMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
   // A window that is loading or resizing can fail one capture; skip the frame instead of quitting.
   static bool failing=false;
@@ -247,43 +355,63 @@ static int run(IVRSystem* sys){
   }
   if(play&&c.have[0]&&(!seq||c.have[1])&&now-lastTag<2000){
    if(shown){o->HideOverlay(id);shown=false;}
+   bool pair=seq&&c.paired;
+   double yaw=pair&&full&&renderHead.bPoseIsValid?
+    turnAngle(c.pose[0],renderHead.mDeviceToAbsoluteTracking,tg,raw):0;
+   bool prepared=pair&&c.turn.draw(c.device,c.ctx,c.eyes,yaw,tg,top,box);
+   // Flush the final two eyes together, after the warp or identity copy.
+   if(c.paired)c.ctx->Flush();
+   if(prepared){static bool said=false;if(!said){puts("Turn correction: stable stereo targets with spare image margins");said=true;}}
    int err=0;
    for(int e=0;e<2;e++){
-    VRTextureWithPose_t t={};t.handle=c.eyes[seq?e:0];t.eType=TextureType_DirectX;t.eColorSpace=ColorSpace_Gamma;
+    VRTextureWithPose_t t={};t.handle=c.eyes[seq?e:0];t.eType=TextureType_DirectX;
+    t.eColorSpace=c.eyeFormat==DXGI_FORMAT_R16G16B16A16_FLOAT?ColorSpace_Linear:ColorSpace_Gamma;  // the game's own frames are linear FP16
     t.mDeviceToAbsoluteTracking=c.pose[seq?e:0];
+    if(prepared){t.handle=c.turn.target[e].Get();if(yaw!=0)t.mDeviceToAbsoluteTracking=turnPose(c.pose[e],yaw);}
     // Left eye in the left half of the frame, right eye in the right half.
     float u0=seq?box[e][0]:.5f*(e+box[e][0]),u1=seq?box[e][2]:.5f*(e+box[e][2]);
     VRTextureBounds_t b={u0,float(top+(1-top)*box[e][1]),u1,float(top+(1-top)*box[e][3])};
     if(int r=VRCompositor()->Submit(EVREye(e),&t,&b,Submit_TextureWithPose))err=r;
    }
-   shadeTo(float(bridge.cfg.fade));
+   shadeTo(float(bridge.cfg.fade));hudTo(true,bridge.hud);
    if(err)snprintf(line,sizeof(line),"Mode stereo, SteamVR Submit error %d",err);
    else snprintf(line,sizeof(line),"Mode stereo OK (window %dx%d, game canvas %s)",int(area.right),int(area.bottom),bridge.info);
    report(line);
    continue;
   }
-  shadeTo(0);
-  if(!shown||tapped[1]||tapped[0]||play!=wasPlay){
+  shadeTo(0);hudTo(false,bridge.hud);
+  if(!shown||tapped[1]||tapped[0]||play!=wasPlay||bridge.launcher!=wasLauncher){
+   wasLauncher=bridge.launcher;
    wasPlay=play;
-   VRTextureBounds_t bounds={0,0,sbs?.5f:1.f,1};
+   VRTextureBounds_t bounds={0,0,crop?.5f:1.f,1};
    // Always a screen fixed in the room: one glued to the head made people sick.
    auto screen=m;float c=cos(bridge.yaw0),s=sin(bridge.yaw0);
    screen.m[0][0]=screen.m[2][2]=c;screen.m[0][2]=-s;screen.m[2][0]=s;
    screen.m[0][3]=bridge.ox+2*s;screen.m[1][3]=bridge.oy;screen.m[2][3]=bridge.oz-2*c;
    o->SetOverlayTransformAbsolute(id,TrackingUniverseStanding,&screen);
    o->SetOverlayWidthInMeters(id,2.3f);
-   report(play?"Mode 2D screen: playing, but the game frames have no stereo tag":"Mode 2D screen: menu, cutscene or game paused");
+   report(bridge.launcher?"Launcher: VR pointers enabled":play?"Mode 2D screen: playing, but the game frames have no stereo tag":bridge.cine?"Mode 2D screen: story cinematic, dark around it":"Mode 2D screen: menu, cutscene or game paused");
    if(o->SetOverlayTextureBounds(id,&bounds)||
       o->SetOverlayFlag(id,VROverlayFlags_SideBySide_Parallel,false)||
-      o->SetOverlayTexelAspect(id,sbs?2.f:1.f)){status=5;break;}
+      o->SetOverlayTexelAspect(id,crop?2.f:1.f)){status=5;break;}
+  }
+  // Story cinematics (the game replies "C"): the 2D screen with nothing around it, by submitting black eyes.
+  if(bridge.cine){
+   if(!black){D3D11_TEXTURE2D_DESC d={};d.Width=d.Height=8;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;static unsigned zero[64];
+    for(auto& z:zero)z=0xff000000u;D3D11_SUBRESOURCE_DATA s={zero,32,0};c.device->CreateTexture2D(&d,&s,&black);}
+   Texture_t dark={black,TextureType_DirectX,ColorSpace_Gamma};
+   for(int e=0;e<2&&black;e++)VRCompositor()->Submit(EVREye(e),&dark);
   }
   Texture_t t={c.tex,TextureType_DirectX,ColorSpace_Gamma};
   auto err=o->SetOverlayTexture(id,&t);
   if(err||(!shown && o->ShowOverlay(id))){printf("Overlay error %d\n",int(err));status=7;break;}
   shown=true;
  }
+ if(black)black->Release();
  o->HideOverlay(id);o->ClearOverlayTexture(id);o->DestroyOverlay(id);
  if(shade)o->DestroyOverlay(shade);
+ if(hud)o->DestroyOverlay(hud);
  return status;
 }
 int main(){

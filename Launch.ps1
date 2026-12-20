@@ -1,5 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
-$version = 'HP2VR v0.05'
+$ErrorActionPreference = 'Stop'
+$version = 'HP2VR v0.08'
 $root = Split-Path $PSScriptRoot
 $sys = Join-Path $root 'system'
 Set-Location -LiteralPath $sys
@@ -54,6 +54,7 @@ $models = Join-Path $pkg 'Models'
 New-Item -ItemType Directory -Path $models -Force | Out-Null
 $files = @(Get-ChildItem -LiteralPath $src -Filter '*.uc' | ForEach-Object { ,@($_,$classes) })
 $files += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'HP2Controls\Models') -Filter '*.psk' -ErrorAction SilentlyContinue | ForEach-Object { ,@($_,$models) })
+$files += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'HP2Controls\Models') -Filter '*.bmp' -ErrorAction SilentlyContinue | ForEach-Object { ,@($_,$models) })
 foreach($pair in $files){
   $f = $pair[0]
   $dst = Join-Path $pair[1] $f.Name
@@ -72,6 +73,8 @@ function Invoke-Ucc([string[]]$ArgList){
   Write-Host $head
   $old = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
+  # UCC.exe's manifest asks for admin rights it does not need; without this a normal double-click cannot start it.
+  $env:__COMPAT_LAYER = 'RunAsInvoker'
   & (Join-Path $sys 'UCC.exe') @ArgList 2>&1 | ForEach-Object {
     $line = "$_"
     Add-Content -LiteralPath $log -Value $line
@@ -136,7 +139,7 @@ Write-GameIni $run
 Get-Process HP2VR -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 # Files an elevated run created are not writable by the non-elevated companion; remove them.
-foreach($f in 'HP2VR.old.exe','HP2VR.log','HP2VR-frame.bmp'){ Remove-Item -LiteralPath (Join-Path $PSScriptRoot $f) -ErrorAction SilentlyContinue }
+foreach($f in 'HP2VR.old.exe','hp2vrhook.old.dll','HP2VR.log','HP2VR-frame.bmp'){ Remove-Item -LiteralPath (Join-Path $PSScriptRoot $f) -ErrorAction SilentlyContinue }
 # Explorer starts Run.cmd without admin rights even when this script is elevated (see Run.cmd).
 Start-Process -FilePath explorer.exe -ArgumentList ('"' + (Join-Path $PSScriptRoot 'Run.cmd') + '"')
 Write-Host 'Started HP2VR.exe and Game.exe. Companion output: HP2VR\HP2VR.log'

@@ -1,12 +1,13 @@
-﻿"""Bakes a grip pose into the HP2 hand mesh: fingers and thumb curl around a wand, written as a new PSK.
+"""Bakes a grip pose into the HP2 hand mesh: fingers and thumb curl around a wand, written as a new PSK.
 PSK space of skHarryHandMesh: fingers point -Y, the palm faces +X, the thumb side is +Z, the sleeve runs to +Y.
 The game imports it with Y negated: mesh space there is (x, -y, z)."""
 import sys, json, numpy as np
-HERE = __file__.rsplit('\\', 1)[0]
+from pathlib import Path
+HERE = str(Path(__file__).resolve().parent)
 sys.path.insert(0, HERE)
 import psk
 
-SRC = r'C:\Users\berka\AppData\Local\Temp\claude\s\143596709675\scratchpad\psk\skHarryHandMesh.psk'
+SRC = Path(HERE) / 'skHarryHandMesh.psk'
 # Knuckle joints (bones whose rotation bends the finger from there on) of each finger, base to tip.
 FINGERS = {'index': [7, 9, 11], 'middle': [31, 33, 35], 'ring': [55, 57, 59], 'little': [79, 81, 83]}
 THUMB = [111, 113, 115]
@@ -114,7 +115,7 @@ if __name__ == '__main__':
             pts = grip(c, parent, T, closed=closed, thumb_closed=th)
             render(pts, faces, HERE + '\\' + name + '.png')
             c[b'PNTS0000'] = (c[b'PNTS0000'][0], c[b'PNTS0000'][1], [list(map(float, p)) for p in pts])
-            psk.write(r'D:\Program Files\HP2VR\HP2VR\HP2Controls\Models' + '\\' + name + '.psk', c)
+            psk.write(Path(HERE).parents[1] / 'HP2Controls' / 'Models' / (name + '.psk'), c)
             print('wrote', name)
         sys.exit()
     arg = sys.argv[1] if len(sys.argv) > 1 else '{}'

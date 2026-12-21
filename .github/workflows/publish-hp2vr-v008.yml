@@ -1,0 +1,44 @@
+name: Publish HP2VR v0.08
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-hp2vr-v008.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'tosawi16/HP2-VR' && github.event.before == '8b50425ac9bd8ccb949377b41d6dd7c462c89594'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the package and publish v0.08
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: tosawi16/HP2-VR
+          REV: 8b50425ac9bd8ccb949377b41d6dd7c462c89594
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/downloads/HP2VR-v0.08.zip?ref=$REV" > HP2VR-v0.08.zip
+          echo '1753f8028f15809ab100e0dadd6d2a13f9948e283d848c9d98212d68af3644c7  HP2VR-v0.08.zip' | sha256sum --check
+          cat > notes.md <<'NOTES'
+          ## HP2VR v0.08 for HP2 Extended
+          
+          Download **HP2VR-v0.08.zip** from Assets. Extract the `HP2VR` folder next to the game's `system` folder. Start SteamVR, wake both controllers and run `HP2VR/Launch.cmd`. Press **F8** to center your view. When upgrading, back up your saves and rename your old HP2VR folder first.
+          
+          ## Changes since v0.05
+          
+          - **Stereo rendering.** A Direct3D 11 hook now renders both eyes at full window resolution and shares them with SteamVR through the companion. Window capture remains available as a fallback.
+          - **Head turns.** Extra image margins reduce black edges during fast turns. Stable output textures prevent older views from flashing back as a turn starts or stops.
+          - **Hands and scenery.** The camera and hands now follow the same movement timing. Stereo depth fixes reduce hand jitter, sudden flattening and shimmer around trees and torches. The distant Hogwarts sky has no artificial stereo offset.
+          - **HUD and shops.** Health, spells and subtitles appear in both eyes. Point the wand at Yes or No to answer vendors.
+          - **Launcher and pause.** Point either controller at New Game, Load Game or Options and squeeze its trigger. Right B on Touch and Index sends Esc in the game.
+          - **SteamVR Input.** Includes editable Touch, Index and Vive bindings. Use the right stick for spell lesson arrows, left X for duel spells and right A for broom boost on Touch.
+          - **Turning default.** Smooth 60°/s replaces Snap 30°. You can switch back in VR Options.
+          - **Flying Car.** VR mode now skips the sequence. To play it, launch the regular game outside VR.
+          
+          The VR architecture is based on [The-Logeen/HP2VR](https://github.com/The-Logeen/HP2VR) and adapted for the x64 HP2 Extended engine.
+          
+          [Installation and controls](https://github.com/tosawi16/HP2-VR#installation) · [Compare with v0.05](https://github.com/tosawi16/HP2-VR/compare/v0.05...v0.08)
+          NOTES
+          gh release create v0.08 HP2VR-v0.08.zip --target "$REV" --title 'HP2VR v0.08' --notes-file notes.md --latest

@@ -1,0 +1,48 @@
+name: Publish HP2VR v0.09
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-hp2vr-v009.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'tosawi16/HP2-VR' && github.event.before == '1316ba55656dc3a51ec76f87fc9fba74d0bc8bba'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify and publish the HP2VR v0.09 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: tosawi16/HP2-VR
+          REV: 1316ba55656dc3a51ec76f87fc9fba74d0bc8bba
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/39ecec7e10d812f4a9d04cd2e892f8b3882d5d97" --jq '.content' | base64 --decode > HP2VR-v0.09.zip
+          echo '35503ac90745a5b1b980f45e308b558ff912f7c1e284fe1f53cfdb90fca0f236  HP2VR-v0.09.zip' | sha256sum --check
+          cat > notes.md <<'NOTES'
+          ## What's new since v0.08
+          
+          **VR Options in the startup launcher**  
+          The new button appears to the right of New Game when you launch HP2 Extended through HP2VR. It uses the launcher's own button artwork and opens in the same window. Select it with your mouse or point either controller and squeeze that hand's trigger.
+          
+          - Adjust turning, walking speed, movement vignette, character height and seated or standing play before you start the game.
+          - **Apply** saves the settings to `HP2VR.ini` for the current session and future launches.
+          - **Reset to Default** previews the defaults. Choose Apply to save them or **Back** to discard your edits.
+          - The original in-game VR Options menu is still available.
+          
+          **Health potions on Touch controllers**  
+          Press **left Y** to drink a health potion. One press sends one tap of the default **Q** key, leaving duel spell selection on **left X**. If you use a custom SteamVR binding, assign **Drink health potion (Q)** to left Y.
+          
+          ## Install or upgrade
+          
+          Download **HP2VR-v0.09.zip** under Assets. Back up your saves, close the game and rename any old HP2VR folder. Extract the new HP2VR folder next to the game's `system` folder. To keep your preferred settings, copy your previous `HP2VR.ini` into the new folder.
+          
+          Start SteamVR, wake both controllers and run **HP2VR/Launch.cmd**. The launcher button is included automatically. Keep the game window in front and press **F8** to center the view.
+          
+          Requires the PC game with HP2 Extended. VR architecture based on [The-Logeen/HP2VR](https://github.com/The-Logeen/HP2VR).
+          
+          [Setup and controls](https://github.com/tosawi16/HP2-VR#installation) · [Compare v0.08 and v0.09](https://github.com/tosawi16/HP2-VR/compare/v0.08...v0.09)
+          NOTES
+          gh release create v0.09 HP2VR-v0.09.zip --target "$REV" --title 'HP2VR v0.09' --notes-file notes.md --latest

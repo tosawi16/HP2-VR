@@ -1,31 +1,26 @@
-# HP2VR v0.08
+# HP2VR for Harry Potter and the Chamber of Secrets
 
 Play *Harry Potter and the Chamber of Secrets* (2002, PC) in first person with SteamVR, tracked hands and a wand you aim with your right controller. This version targets **HP2 Extended** on the 64-bit M212 engine. Its VR rendering architecture is based on [The-Logeen/HP2VR](https://github.com/The-Logeen/HP2VR) and adapted for HP2 Extended.
 
-**[Download HP2VR v0.08 for Windows x64](https://github.com/tosawi16/HP2-VR/raw/refs/heads/main/downloads/HP2VR-v0.08.zip)** · [Installation](#installation) · [Controls](#controls) · [Credits](#credits)
+**[Download the latest release for Windows x64](https://github.com/tosawi16/HP2-VR/releases/latest)** · [Installation](#installation) · [Controls](#controls) · [Credits](#credits)
 
 [![Watch the HP2VR gameplay video](https://img.youtube.com/vi/dd3lI-rhm6U/maxresdefault.jpg)](https://www.youtube.com/watch?v=dd3lI-rhm6U)
 
-## What changed since v0.05
+## Features
 
-| Area | v0.05 | v0.08 |
-| --- | --- | --- |
-| Stereo rendering | The companion captured the game window. The default mode used two side-by-side portal views. | The game prepares the scene once. A Direct3D 11 hook draws both eyes at full window resolution and shares them directly with the companion. Window capture remains available as a fallback. |
-| Head turns | Quick turns could reveal black borders. | The renderer uses extra pixels at the sides of each eye to reduce black borders. Both eyes keep consistent output textures as the turn starts and stops, reducing flashes of older frames. |
-| Hands and scenery | Hands could shake while walking or briefly appear flat. Distant scenery could look unstable. | The camera and hands share the same movement timing. Improved stereo depth keeps hands in the scene and reduces shimmer around trees and torches. The distant Hogwarts sky has no artificial stereo offset. |
-| HUD and shops | The portal view could miss elements drawn over the world. | The native HUD and subtitles appear in both eyes. Aim the wand at **Yes** or **No** to respond to a vendor. |
-| Launcher and pause | The in-game menu had pointers, but the separate startup launcher still required a mouse. | Point either controller at **New Game**, **Load Game** or **Options** and squeeze its trigger. Press **B** on the right Touch or Index controller to send **Esc** in the game. |
-| Controller support | The mod read controller buttons directly. | SteamVR Input adds editable bindings for Touch, Index and Vive. Use the right stick for spell lesson arrows, left X for duel spells and right A for broom boost on Touch. |
-| Flying Car | The car sequence ran on a flat screen with wand steering. | VR mode skips this level automatically. To play it, use the normal game outside VR. |
+- Explore Hogwarts in first-person stereo with head tracking and a native in-game HUD in both eyes.
+- Aim your wand, cast spells, answer vendors and navigate the startup launcher with tracked controllers.
+- Walk, sprint and turn using the sticks. Choose seated or standing play and adjust turning, movement speed, height and vignette in **VR Options**.
+- Customize SteamVR Input bindings for Touch, Index and Vive.
 
-The v0.08 package starts with smooth turning at 60°/s. To use the v0.05 default, select **Snap 30°** in **VR Options**. Tracked hands, wand casting, sprint and seated play are still available.
+[See what changed in v0.08 since v0.05](https://github.com/tosawi16/HP2-VR/releases/tag/v0.08)
 
 ## Installation
 
 You need **Harry Potter and the Chamber of Secrets for PC with HP2 Extended**, its UCC compiler, Windows 10 (1903 or newer) or 11, SteamVR, a PC VR headset and two tracked controllers. The game and HP2 Extended are separate downloads. Development and headset testing used a Quest 2 with SteamVR.
 
 1. Back up your saves and close the game and HP2VR. When upgrading, rename your old `HP2VR` folder first. Keep a copy of `HP2VR.ini` if you want to carry over your settings.
-2. Extract the [v0.08 ZIP](https://github.com/tosawi16/HP2-VR/raw/refs/heads/main/downloads/HP2VR-v0.08.zip) into the game directory. The two paths below must share the same parent folder.
+2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.08.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
    ```text
    HP2VR/Launch.cmd
    system/Game.exe
@@ -54,7 +49,7 @@ The in-game main menu has a **VR Options** button in the upper left of the heads
 
 ## Compatibility and troubleshooting
 
-- This is an experimental, unofficial mod. Story cinematics and menus use a flat screen. Sword combat has no dedicated VR controls. Fast motion and streaming latency can still affect the edges of the view.
+- This is an experimental, unofficial mod. Story cinematics and menus use a flat screen. VR mode skips the Flying Car level. Launch the regular game to play it. Sword combat has no dedicated VR controls. Fast motion and streaming latency can still affect the edges of the view.
 - If the launcher pointer moves but a click does nothing, give the launcher focus, close the SteamVR dashboard and press the trigger on the hand you are pointing with.
 - If the game stays flat during normal walking, check `HP2VR.log` for **Full frames** and **Mode stereo OK**. For script compilation errors, check `UCC-build.log` and `system/UCC.log`.
 - The launcher creates a separate `HP2ControlsVR.ini` and builds the mod's scripts. The companion loads `hp2vrhook.dll` into the running game for stereo rendering. The game and companion exchange control data over local UDP.

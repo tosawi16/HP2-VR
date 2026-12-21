@@ -7,11 +7,12 @@ struct Actions {
  bool on=false;
  vr::VRActionSetHandle_t set=0;
  vr::VRActionHandle_t move=0,turn=0,sprint=0,jump=0,spell=0,cast=0,leftTrigger=0,leftGrip=0;
- vr::VRActionHandle_t pause=0;
+ vr::VRActionHandle_t pause=0,potion=0;
  struct State{
   double lx=0,ly=0,rx=0,ry=0,cast=0,leftTrigger=0;
   bool jump=false,spell=false,sprint=false,leftGrip=false,pause=false;
   bool triggerValid[2]={},pauseValid=false;
+  bool potion=false,potionValid=false;
  };
  const char* init(){
   auto in=vr::VRInput();if(!in)return "Controls: SteamVR Input unavailable, reading controllers directly";
@@ -26,6 +27,7 @@ struct Actions {
   for(auto& a:list){char p[64];snprintf(p,sizeof(p),"/actions/main/in/%s",a.name);ok=!in->GetActionHandle(p,a.h)&&ok;}
   if(!ok)return "Controls: SteamVR action handles missing, reading controllers directly";
   in->GetActionHandle("/actions/main/in/pause",&pause);
+  in->GetActionHandle("/actions/main/in/potion",&potion);
   on=true;return "Controls: SteamVR Input (rebind in SteamVR > Controllers > HP2 VR)";
  }
  State read(){
@@ -41,6 +43,8 @@ struct Actions {
   if(analog(leftTrigger)){s.leftTrigger=a.x;s.triggerValid[0]=true;}
   s.pauseValid=pause&&!in->GetDigitalActionData(pause,&d,sizeof(d),vr::k_ulInvalidInputValueHandle)&&d.bActive;
   s.pause=s.pauseValid&&d.bState;
+  s.potionValid=potion&&!in->GetDigitalActionData(potion,&d,sizeof(d),vr::k_ulInvalidInputValueHandle)&&d.bActive;
+  s.potion=s.potionValid&&d.bState;
   s.jump=digital(jump);s.spell=digital(spell);s.sprint=digital(sprint);s.leftGrip=digital(leftGrip);
   return s;
  }

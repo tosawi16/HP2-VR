@@ -1,3 +1,4 @@
+#define NOMINMAX
 #include <initializer_list>
 #include <cmath>
 #include "controls.h"
@@ -5,6 +6,36 @@
 #include <cstdio>
 #include "portalfix.h"
 #include "turn.h"
+#include "launcher.h"
+static void launcherOptionsTest(){
+ Comfort current;current.turn=1;current.walk=4;current.height=170;current.yaw=45;current.jumps=7;
+ LauncherOptions o;
+ for(int scale:{1,2}){
+  int w=633*scale,h=711*scale;
+  o.layout(w,h);
+  assert(o.bounds.left>.56*w&&o.bounds.right<.91*w);
+  assert(o.hit({w/7,h/14})==o.Open);
+  o.select(o.Open,current);o.layout(w,h);
+  assert(o.open&&o.draft.height==170&&o.draft.turn==1&&o.bounds.left>.43*w);
+  for(int id=o.Apply;id<o.Count;id++){
+   auto r=o.buttons[id];
+   assert(o.hit({(r.left+r.right)/2,(r.top+r.bottom)/2})==id);
+  }
+  o.select(o.FirstRow,current);o.select(o.FirstRow+5,current);
+  o.select(o.FirstRow+7,current);o.select(o.FirstRow+11,current);o.select(o.FirstRow+12,current);
+  assert(o.draft.turn==0&&o.draft.walk==0&&o.draft.shade==3&&o.draft.height==175&&o.draft.sitting==1);
+  for(int j=0;j<30;j++)o.select(o.FirstRow+11,current);
+  assert(o.draft.height==200);
+  for(int j=0;j<30;j++)o.select(o.FirstRow+9,current);
+  assert(o.draft.height==120);
+  o.select(o.Reset,current);
+  assert(o.draft.turn==3&&o.draft.walk==2&&o.draft.shade==2&&o.draft.height==150&&!o.draft.sitting);
+  o.select(o.Back,current);
+  assert(!o.open&&current.height==170&&current.turn==1&&current.walk==4);
+ }
+ VRPreferences{}.apply(current);
+ assert(current.turn==3&&current.height==150&&current.yaw==45&&current.jumps==7);
+}
 static unsigned long testFlags;static unsigned long seenFlags;static void* seenFrame;
 static void fakeDrawWorld(void*,void* frame){seenFlags=testFlags;seenFrame=frame;}
 static void portalfixTest(){
@@ -39,9 +70,17 @@ static void arrowTest(){
  a.update(.2,.2);assert(a.update(0,-.8)==1);      // under 30% re-arms
 }
 int main(){
+ launcherOptionsTest();
  hudTest();arrowTest();
  portalfixTest();
  PressEdge tapEdge;
+ PotionPress potion;
+ assert(!potion.update(true,true,100)&&!potion.update(false,true,110));
+ assert(potion.update(true,true,120)&&potion.update(true,true,204));
+ assert(!potion.update(true,true,205)&&!potion.update(true,true,500));
+ assert(!potion.update(false,true,520)&&potion.update(true,true,530));
+ assert(potion.update(false,true,540)&&!potion.update(false,false,550));
+ assert(!potion.update(true,true,560));
  assert(!tapEdge.tap(true,true)&&!tapEdge.tap(false,true));
  assert(tapEdge.tap(true,true)&&!tapEdge.tap(true,true));
  assert(!tapEdge.tap(false,false)&&!tapEdge.tap(true,true));

@@ -53,6 +53,16 @@ struct PressEdge {
   return fire;
  }
 };
+// Keep a short press visible across game ticks, even on a quick tap.
+struct PotionPress {
+ PressEdge edge;
+ unsigned long long until=0;
+ bool update(bool held,bool enabled,unsigned long long now){
+  if(edge.tap(held,enabled)&&now>=until)until=now+85;
+  if(!enabled)until=0;
+  return now<until;
+ }
+};
 struct Comfort {
  int turn=1,walk=2,shade=2,height=150,sitting=0;
  void align(int* pose)const{

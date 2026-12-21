@@ -13,14 +13,14 @@ Play *Harry Potter and the Chamber of Secrets* (2002, PC) in first person with S
 - Walk, sprint and turn using the sticks. Choose seated or standing play and adjust turning, movement speed, height and vignette in **VR Options**.
 - Customize SteamVR Input bindings for Touch, Index and Vive.
 
-[See what changed in v0.08 since v0.05](https://github.com/tosawi16/HP2-VR/releases/tag/v0.08)
+[Release notes](https://github.com/tosawi16/HP2-VR/releases/latest) · [Version history](https://github.com/tosawi16/HP2-VR/releases)
 
 ## Installation
 
 You need **Harry Potter and the Chamber of Secrets for PC with HP2 Extended**, its UCC compiler, Windows 10 (1903 or newer) or 11, SteamVR, a PC VR headset and two tracked controllers. The game and HP2 Extended are separate downloads. Development and headset testing used a Quest 2 with SteamVR.
 
 1. Back up your saves and close the game and HP2VR. When upgrading, rename your old `HP2VR` folder first. Keep a copy of `HP2VR.ini` if you want to carry over your settings.
-2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.08.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
+2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.09.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
    ```text
    HP2VR/Launch.cmd
    system/Game.exe
@@ -29,6 +29,18 @@ You need **Harry Potter and the Chamber of Secrets for PC with HP2 Extended**, i
 4. Keep the launcher or game in the foreground and close the SteamVR dashboard. Face forward in your usual playing position and press **F8** to center the view.
 
 If you used GitHub's **Code → Download ZIP** instead, rename the extracted repository folder to `HP2VR` and place it beside `system`. The ready-to-install ZIP above already has the correct folder name.
+
+## VR Options in the launcher
+
+Start the mod with **HP2VR/Launch.cmd**. On the startup screen, select **VR Options** to the right of **New Game**. Use the mouse or point either VR controller and squeeze its trigger. The button is part of the VR companion and appears automatically while it runs. No separate launcher installation is required.
+
+Use the arrows to change turning, walk speed, vignette, character height and play mode.
+
+- **Apply** saves all five values to `HP2VR.ini` and uses them in the current session.
+- **Reset to Default** previews smooth 60°/s turning, 70% walk speed, medium vignette, 150 cm and standing play. Select **Apply** to save.
+- **Back** discards pending edits.
+
+You can also adjust these settings from **VR Options** in the upper left of the in-game main menu. Changes made there save immediately.
 
 ## Controls
 
@@ -40,12 +52,12 @@ If you used GitHub's **Code → Download ZIP** instead, rename the extracted rep
 | Right trigger | Hold to aim along the wand, then release to cast. |
 | Right A / right B | Jump or boost on the broom / send Esc to open or close the game menu. |
 | Left X | Cycle duel spells. |
+| Left Y (Touch) | Drink a health potion once per press. Uses the default Q binding so your duel spell stays selected. |
 | Left grip / trigger | Curl the last three fingers / curl the index finger. |
 | F8 / F9 / F10 | Recenter / toggle side-by-side input for the flat screen / exit the VR companion. |
 
-Button names above follow Touch. Rebind controls under **SteamVR → Controllers → HP2 VR**. If your controller has no B button, bind **Game menu (Esc)** to a free input. The keyboard Esc key still works.
+Button names above follow Touch. Rebind controls under **SteamVR → Controllers → HP2 VR**. If your controller has no B button, bind **Game menu (Esc)** to a free input. The keyboard Esc key still works. If you use a custom binding, assign **Drink health potion (Q)** to left Y.
 
-The in-game main menu has a **VR Options** button in the upper left of the headset view. It controls snap or smooth turning, walking speed, movement vignette, height, and seated or standing play. Settings are saved in `HP2VR.ini`.
 
 ## Compatibility and troubleshooting
 

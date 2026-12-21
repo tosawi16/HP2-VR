@@ -1,5 +1,6 @@
 ﻿#include "controls.h"
 #include "actions.h"
+#include "launcher.h"
 using namespace vr;
 // This window exists before Unreal starts. Keep clicks in its client area,
 // including its own child controls, and out of all other applications.
@@ -63,7 +64,9 @@ inline bool escapeTap(HWND w){
 struct Bridge {
  bool launcher=false;
  PressEdge pauseKey,frontTap[2];
+ PotionPress potionKey;
  LauncherClick frontClick;
+ LauncherPanel front;
  SOCKET sock=INVALID_SOCKET;
  ULONGLONG last=0;bool play=false,cal=false;
  double yaw0=0,ox=0,oy=0,oz=0;
@@ -88,24 +91,23 @@ struct Bridge {
  int heldKeys=0;ULONGLONG prev=0;
  void keys(int next){
   // Bits 0-3: W S A D. Bit 4: left mouse button, the game's AltFire (hold to aim a spell, release to cast).
-  for(int j=0;j<5;j++)if((heldKeys^next)&(1<<j)){
+  // Bit 5: Q only drinks a potion. Space also cycles the duel spell.
+  for(int j=0;j<6;j++)if((heldKeys^next)&(1<<j)){
    INPUT in={};bool down=next&(1<<j);
    if(j==4){in.type=INPUT_MOUSE;in.mi.dwFlags=down?MOUSEEVENTF_LEFTDOWN:MOUSEEVENTF_LEFTUP;}
-   else{in.type=INPUT_KEYBOARD;in.ki.wVk="WSAD"[j];in.ki.wScan=MapVirtualKeyA(in.ki.wVk,MAPVK_VK_TO_VSC);
+   else{in.type=INPUT_KEYBOARD;in.ki.wVk=j==5?'Q':"WSAD"[j];in.ki.wScan=MapVirtualKeyA(in.ki.wVk,MAPVK_VK_TO_VSC);
     in.ki.dwFlags=down?0:KEYEVENTF_KEYUP;}
    if(SendInput(1,&in,sizeof(in)))heldKeys^=1<<j;
   }
  }
  void idle(){
   frontClick.cancel();
-  pauseKey={};frontTap[0]={};frontTap[1]={};
+  pauseKey={};potionKey={};frontTap[0]={};frontTap[1]={};
   keys(0);cal=false;play=menu=mainMenu=ui.open=cine=false;last=0;
   cfg.update(false,0,0,0,false,0);
  }
  void save(){
-  const char* names[]={"Turn","Walk","Vignette","HeightCm","Sitting"};
-  int values[]={cfg.turn,cfg.walk,cfg.shade,cfg.height,cfg.sitting};
-  for(int i=0;i<5;i++){char v[8];snprintf(v,sizeof(v),"%d",values[i]);WritePrivateProfileStringA("HP2VR",names[i],v,".\\HP2VR.ini");}
+  VRPreferences::read(cfg).save();
  }
  Bridge(){
   WSADATA data;
@@ -122,6 +124,7 @@ struct Bridge {
  ~Bridge(){frontClick.cancel();keys(0);Sleep(300);closesocket(sock);WSACleanup();}
  void frame(IVRSystem* sys,bool reset,double aspect,HWND window){
   launcher=isLauncher(window);
+  if(launcher||front.parent)front.sync(launcher?window:nullptr,cfg);
   ULONGLONG now=GetTickCount64();char buf[512];int len;
   bool replied=false;
   while((len=recv(sock,buf,sizeof(buf)-1,0))>0){
@@ -142,9 +145,10 @@ struct Bridge {
   if(launcher)play=cine=mainMenu=menu=ui.open=false;
   double lx=0,ly=0,rx=0,ry=0;bool jump=false,stickClick=false,triggers[2]={},xButton=false,pause=false;
   bool triggerValid[2]={},pauseValid=false;
+  bool potion=false,potionValid=false;
   TrackedDevicePose_t poses[k_unMaxTrackedDeviceCount]={};
   sys->GetDeviceToAbsoluteTrackingPose(TrackingUniverseStanding,float(play?(lag+.025<.1?lag+.025:.1):0),poses,k_unMaxTrackedDeviceCount);
-  if(!poses[0].bPoseIsValid){idle();return;}
+  if(!poses[0].bPoseIsValid){idle();if(launcher)front.hover(nullptr);return;}
   auto &a=poses[0].mDeviceToAbsoluteTracking.m;
   double yaw=atan2(-a[0][2],a[2][2]);
   if(!cal||reset){yaw0=yaw;ox=a[0][3];oy=a[1][3];oz=a[2][3];cal=true;}
@@ -171,6 +175,12 @@ struct Bridge {
      if(!sys->GetControllerState(id,&st,sizeof(st)))continue;
      triggerValid[j]=true;
      if(j){pauseValid=true;pause=(st.ulButtonPressed&ButtonMaskFromId(k_EButton_ApplicationMenu))!=0;}
+     else{
+      char type[128]={};
+      sys->GetStringTrackedDeviceProperty(id,Prop_ControllerType_String,type,sizeof(type));
+      potionValid=!strcmp(type,"oculus_touch");
+      potion=(st.ulButtonPressed&ButtonMaskFromId(k_EButton_ApplicationMenu))!=0;
+     }
      int axis=0;
      for(int i=0;i<5;i++)if(sys->GetInt32TrackedDeviceProperty(id,ETrackedDeviceProperty(Prop_Axis0Type_Int32+i))==k_eControllerAxis_Joystick){axis=i;break;}
      if(j){rx=st.rAxis[axis].x;ry=st.rAxis[axis].y;jump=!!(st.ulButtonPressed&ButtonMaskFromId(k_EButton_A));}
@@ -187,6 +197,7 @@ struct Bridge {
   if(actions.on){
    auto s=actions.read();
    pause=s.pause;pauseValid=s.pauseValid;
+   potion=s.potion;potionValid=s.potionValid;
    for(int j=0;j<2;j++)triggerValid[j]=s.triggerValid[j];
    lx=s.lx;ly=s.ly;rx=s.rx;ry=s.ry;jump=s.jump;xButton=s.spell;stickClick=s.sprint;
    triggers[0]=s.leftTrigger>(ui.held[0]?.35:.7);triggers[1]=s.cast>(ui.held[1]?.35:.7);
@@ -194,13 +205,17 @@ struct Bridge {
   }
   bool focused=GetForegroundWindow()==window&&!VROverlay()->IsDashboardVisible();
   frontClick.update(window,focused&&launcher,now);
+  bool drink=potionKey.update(potion,focused&&play&&now-last<300&&potionValid&&(flags&1)&&
+                              !hud.vendor&&!strstr(info," scene 1"),now);
   if(pauseKey.tap(pause,focused&&!launcher&&pauseValid&&(flags&2))&&escapeTap(window))
    puts("Controller B: Escape");
   if(launcher){
+   front.hover(focused?ui.pointer:nullptr);
+   bool handled=false;
    for(int j=1;j>=0;--j){
     ui.held[j]=triggers[j];
-    if(frontTap[j].tap(triggers[j],focused&&triggerValid[j]&&(flags&(1<<j))))
-     frontClick.begin(window,ui.pointer[j],now);
+    if(frontTap[j].tap(triggers[j],focused&&triggerValid[j]&&(flags&(1<<j)))&&!handled&&!frontClick.target)
+     handled=front.trigger(ui.pointer[j],cfg)||frontClick.begin(window,ui.pointer[j],now);
    }
    return;
   }
@@ -209,7 +224,7 @@ struct Bridge {
   cfg.update(play,lx,ly,rx,jump,dt,stickClick);
   // Counted always; the game uses an arrow only during a spell lesson, where it also ignores the stick's turning.
   {int d=arrow.update(play?rx:0,play?ry:0);if(d>=0){++arrows;arrowDir=d;}}
-  keys(GetForegroundWindow()==window?cfg.keys|(play&&triggers[1]?16:0):0);
+  keys(GetForegroundWindow()==window?cfg.keys|(play&&triggers[1]?16:0)|(drink?32:0):0);
   cfg.align(val);
   int size=snprintf(buf,sizeof(buf),"VR2 %d %d %d %d %d %d %d %d ",flags|(flags&2?4:0),serial,
     int(remainder(cfg.yaw,360.)*k*3.14159265/180.),cfg.jumps,cfg.speed,ui.clicks,ui.cx,ui.cy);

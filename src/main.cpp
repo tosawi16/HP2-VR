@@ -169,6 +169,7 @@ struct Capture{
   if(!src)return -2;
   BOOL ok=BitBlt(dc,0,0,width,height,src,at.x,at.y,SRCCOPY);
   ReleaseDC(nullptr,src);if(!ok)return -2;
+  if(bridge.launcher)bridge.front.blit(dc);
   GdiFlush();
   auto pixels=(unsigned*)bits;
   int tag=bridge.launcher?-1:readTag(pixels,width,height);
@@ -276,6 +277,7 @@ static int run(IVRSystem* sys){
   for(int k=0;k<3;k++){bool now=(GetAsyncKeyState(VK_F8+k)&0x8000)!=0;tapped[k]=now&&!keys[k];keys[k]=now;}
   if(tapped[2])break;
   if(!active||IsIconic(w)){
+   if(bridge.front.parent)bridge.front.detach();
    char title[120]="";GetWindowTextA(w,title,sizeof(title));
    snprintf(line,sizeof(line),"VR paused: the game window is not in front (front: \"%s\")",title);report(line);
    if(shown)o->HideOverlay(id);

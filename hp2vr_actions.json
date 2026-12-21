@@ -2,6 +2,7 @@
   "action_sets": [ { "name": "/actions/main", "usage": "single" } ],
   "actions": [
     { "name": "/actions/main/in/pause", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/main/in/potion", "type": "boolean", "requirement": "optional" },
     { "name": "/actions/main/in/move", "type": "vector2", "requirement": "suggested" },
     { "name": "/actions/main/in/sprint", "type": "boolean", "requirement": "optional" },
     { "name": "/actions/main/in/turn", "type": "vector2", "requirement": "suggested" },
@@ -21,6 +22,7 @@
       "language_tag": "en_US",
       "/actions/main": "HP2 VR",
       "/actions/main/in/pause": "Game menu (Esc)",
+      "/actions/main/in/potion": "Drink health potion (Q)",
       "/actions/main/in/move": "Walk",
       "/actions/main/in/sprint": "Sprint (toggle)",
       "/actions/main/in/turn": "Turn / spell lesson arrows",

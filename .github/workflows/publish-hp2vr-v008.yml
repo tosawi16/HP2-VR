@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   release:
-    if: github.repository == 'tosawi16/HP2-VR' && github.event.before == '8b50425ac9bd8ccb949377b41d6dd7c462c89594'
+    if: github.repository == 'tosawi16/HP2-VR' && github.event.before == 'e98de96d1a735717baf870d0bb361f24fd3dc867'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/downloads/HP2VR-v0.08.zip?ref=$REV" > HP2VR-v0.08.zip
+          gh api "repos/$GH_REPO/git/blobs/5effeca7df9d829e536e283d5c7bf7025d39191d" --jq '.content' | base64 --decode > HP2VR-v0.08.zip
           echo '1753f8028f15809ab100e0dadd6d2a13f9948e283d848c9d98212d68af3644c7  HP2VR-v0.08.zip' | sha256sum --check
           cat > notes.md <<'NOTES'
           ## HP2VR v0.08 for HP2 Extended

@@ -174,7 +174,7 @@ function SteerCar(FlyingCarHarry C)
     if (C.bInvertBroomPitch) C.aJoyBroomPitch=-C.aJoyBroomPitch;
 }
 
-// A: Flying Car and broom boost. X: next duel spell. Set only when a button changes, so keyboard and gamepad keep working.
+// A: skips a cutscene (the game's Enter), Flying Car and broom boost. X: next duel spell. Set only when a button changes, so keyboard and gamepad keep working.
 function GameButtons(Harry H)
 {
     local bool A,X;
@@ -184,6 +184,8 @@ function GameButtons(Harry H)
     {
         if (FlyingCarHarry(H)!=None) H.bCarBoost=byte(A);
         if (BroomHarry(H)!=None) H.bBroomBoost=byte(A);
+        // Only a press made during the scene: an A still held from a jump must not skip it.
+        H.bSkipCutScene=byte(A && HPHud(H.myHUD).bCutSceneMode);
     }
     // The game switches on release (harry.HandleDuelPlayerInput).
     if (X!=((OldButtons & 2)!=0) && (H.bInDuelingMode || !X)) H.bDuelCycleSpell=byte(X);

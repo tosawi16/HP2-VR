@@ -17,6 +17,7 @@
 #include <psapi.h>
 #include <math.h>
 #include <stdarg.h>
+#include <intrin.h>
 
 typedef HRESULT(STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain*,UINT,UINT);
 typedef HRESULT(STDMETHODCALLTYPE* Present1Fn)(IDXGISwapChain1*,UINT,UINT,const DXGI_PRESENT_PARAMETERS*);
@@ -269,6 +270,9 @@ static ID3D11Resource* mainRT;  // the world's target (raw: the renderer keeps i
 // cbuffer b0 (FrameVariables, Proj first): its last contents as the renderer wrote them, and the right eye's copy.
 static ID3D11Buffer *frameCB,*rightCB;static unsigned char cbData[1024];static UINT cbSize;static bool cbValid,cbDirty;
 static void* cbMapped;static float rightFor;
+// What part of the eye distance the right eye's draws are moved by: 1 the world, 0 the sky (infinitely far), and for a
+// light's corona its drawn depth over the light's real one.
+static float eyeScale=1;
 
 static bool sameTex(ID3D11Resource* r,Mirror& m){
  D3D11_RESOURCE_DIMENSION dim;r->GetType(&dim);if(dim!=D3D11_RESOURCE_DIMENSION_TEXTURE2D)return false;
@@ -325,9 +329,10 @@ static bool rightReady(ID3D11DeviceContext* c){
  if(!cbValid)return false;
  if(!rightCB){D3D11_BUFFER_DESC d;frameCB->GetDesc(&d);d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=0;d.MiscFlags=0;
   if(FAILED(dev->CreateBuffer(&d,nullptr,&rightCB)))return false;cbDirty=true;}
- if(cbDirty||rightFor!=eyeDist){
-  unsigned char t[sizeof(cbData)];memcpy(t,cbData,cbSize);shiftProj((float*)t,eyeDist);
-  oUpdate(c,rightCB,0,nullptr,t,0,0);cbDirty=false;rightFor=eyeDist;
+ const float move=eyeDist*eyeScale;
+ if(cbDirty||rightFor!=move){
+  unsigned char t[sizeof(cbData)];memcpy(t,cbData,cbSize);shiftProj((float*)t,move);
+  oUpdate(c,rightCB,0,nullptr,t,0,0);cbDirty=false;rightFor=move;
  }
  return true;
 }
@@ -337,6 +342,7 @@ static bool ensureContext();
 // inside a small cube. Shift neither eye relative to it: the hills are at infinity.
 // Identify the six faces by adjacent equal texels in the first row, independent
 // of channel order and palette expansion. Columns are mip 0 and mip 1.
+// shortcut: hookSceneNode now finds every sky by its zone; remove this texture match once that is confirmed in a headset.
 static bool skyRow(const void* data,UINT width){
  static const unsigned long long faces[][2]={
   {0x780c200144a00330ULL,0xadd390abfc6d0401ULL},{0x0801e00804814000ULL,0x778ede18158813e0ULL},
@@ -397,8 +403,9 @@ static bool skyTexture(ID3D11Resource* r){
  return false;
 }
 static void worldBegin(){
- finishSkyProbes();
- bool was=ctx&&(*(void***)ctx)[13]==(void*)hkDraw;  // our table still in placeensureContext();
+ eyeScale=1;finishSkyProbes();
+ bool was=ctx&&(*(void***)ctx)[13]==(void*)hkDraw;  // our table still in place
+ ensureContext();
  trace("hooks were %s at world begin (rehooked %ld times so far)",was?"in place":"gone",repatches);
  ID3D11RenderTargetView* rtv=nullptr;ID3D11DepthStencilView* dsv=nullptr;ctx->OMGetRenderTargets(1,&rtv,&dsv);
  ID3D11Resource *rt=nullptr,*ds=nullptr;if(rtv)rtv->GetResource(&rt);if(dsv)dsv->GetResource(&ds);
@@ -640,14 +647,76 @@ static void restoreCanvas(){
  int* size=(int*)(c+cvSize);float* org=(float*)(c+cvOrg);float* clip=(float*)(c+cvClip);
  size[0]=savedSize[0];size[1]=savedSize[1];org[0]=savedOrg[0];org[1]=savedOrg[1];clip[0]=savedClip[0];clip[1]=savedClip[1];
 }
+// ---- Sky and coronas: depth the engine's own drawing gets wrong for two eyes ----
+// Offsets of this HP2 Extended build's Render.dll, read from URender::DrawFrame; sceneHooks is set only for that exact file.
+// The sky zone is a small box around its own camera, so each sky frame is drawn with no eye distance: infinitely far.
+// DrawFrame draws every light's corona 25 UU ahead of the camera, scaled to look right for one eye. Two eyes saw it
+// 40 cm away, whatever the candle's distance.
+// DrawActorSprite (candle flames) places and sizes a sprite by its real depth but draws it 32 UU nearer, so the candle does
+// not hide it. The renderer takes that depth's absolute value, so near a candle the eyes saw the flame at |depth-32|.
+typedef void(*SceneNodeFn)(void*,void*);
+struct Plane{float v[4];};
+typedef void(*DrawIconFn)(void*,void*,float,float,float,float,void*,float,Plane*,Plane*,unsigned long long);
+static const DWORD renderStamp=0x68b1b96b;static const int vtSceneNode=0x1A8/8,vpRenDev=0xC0;
+static bool sceneHooks;static SceneNodeFn origSceneNode;static DrawIconFn origDrawIcon;
+static char *skyClass,*coronaReturn,*spriteReturn;static void* sceneFrame;
+static const float spriteForward=32;  // Actor.SpriteProjForward: the class default, which no class or map of the game overrides
+// A sprite's real depth from the one it is drawn at. The drawn one is kept ahead of the camera and nearer than the real one.
+static float spriteDepth(float& z){float depth=z+spriteForward;if(z<depth/2)z=depth/2;return depth;}
+static bool skyFrame(char* frame){
+ char* level=*(char**)(frame+8);char* model=level?*(char**)(level+0x150):nullptr;if(!model)return false;
+ char* zone=*(char**)(model+0x200+80*size_t(*(int*)(frame+0x2C)));if(!zone)return false;
+ for(char* c=*(char**)(zone+0x48);c;c=*(char**)(c+0x70))if(c==skyClass)return true;
+ return false;
+}
+// The renderer draws what it has batched, then takes the new frame: the old batch keeps the old scale.
+static void hookSceneNode(void* dev,void* frame){
+ origSceneNode(dev,frame);
+ if(stage!=stWorld||!frame)return;
+ sceneFrame=frame;eyeScale=skyFrame((char*)frame)?0.f:1.f;
+ static bool logged=false;
+ if(!eyeScale&&!logged){logged=true;bool was=tracing;tracing=true;trace("Sky zone: drawn at infinity");tracing=was;}
+}
+static void hookDrawIcon(void* canvas,void* tex,float x,float y,float xl,float yl,void* span,float z,Plane* color,Plane* fog,unsigned long long flags){
+ char* sp=(char*)_AddressOfReturnAddress()+8;
+ bool corona=_ReturnAddress()==coronaReturn;
+ // Past 15 m a sprite's error is under 0.2 pixels: it stays in the renderer's batch. Sky sprites (scale 0) are already right.
+ bool sprite=_ReturnAddress()==spriteReturn&&eyeScale==1&&z<900;
+ if(stage!=stWorld||!(corona||sprite)||!sceneFrame){origDrawIcon(canvas,tex,x,y,xl,yl,span,z,color,fog,flags);return;}
+ // DrawFrame keeps the light's camera-space depth at rsp+1A8.
+ float depth=corona?*(float*)(sp+0x1A8):spriteDepth(z);void* dev=*(void**)(*(char**)sceneFrame+vpRenDev);
+ // Each one is a batch of its own, drawn before DrawWorld ends (the last one used to come out with the HUD).
+ origSceneNode(dev,sceneFrame);
+ eyeScale=depth>1?z/depth:1;
+ origDrawIcon(canvas,tex,x,y,xl,yl,span,z,color,fog,flags);
+ origSceneNode(dev,sceneFrame);
+ eyeScale=1;
+ static bool logged[2];
+ if(!logged[corona]){logged[corona]=true;bool was=tracing;tracing=true;trace("%s: drawn at %g, light at %g UU",corona?"Corona":"Sprite",z,depth);tracing=was;}
+}
+// The renderer's class exports no functions: its SetSceneNode is taken from the live object.
+static void hookRenderer(void* frame){
+ void* dev=*(void**)(*(char**)frame+vpRenDev);if(!sceneHooks||!dev)return;
+ void** slot=*(void***)dev+vtSceneNode;
+ if(*slot!=(void*)hookSceneNode)patch(slot,(void*)hookSceneNode,(void**)&origSceneNode);
+}
 static void hookDrawWorld(void* self,void* frame){
  static int depth;
  // Only the player's view (the first DrawWorld of a frame); portals drawn from the canvas later are left alone.
  bool outer=stereoFrame&&!depth&&!worldSeen&&ctx;
  static int worldFrames;
- if(outer){worldSeen=true;eyeDist=2*view.shift;if(traced<4&&(++worldFrames==300||missedRight==25))tracing=true;worldBegin();}
+ if(outer){worldSeen=true;eyeDist=2*view.shift;if(traced<4&&(++worldFrames==300||missedRight==25))tracing=true;hookRenderer(frame);sceneFrame=nullptr;worldBegin();}
  depth++;origDrawWorld(self,frame);depth--;
- if(outer&&stage==stWorld){worldEnd();insetCanvas();}
+ if(outer&&stage==stWorld){
+  // The renderer still holds its last batch, often candle flames (sprites): drawn now, as world. Left waiting, it came
+  // out with the HUD and its 1.5 m shift, so flames jumped off their candles as the view turned (user's video).
+  if(sceneFrame){
+   LONG before=drawsSeen;origSceneNode(*(void**)(*(char**)frame+vpRenDev),frame);
+   static bool logged=false;
+   if(!logged&&drawsSeen!=before){logged=true;bool was=tracing;tracing=true;trace("World end: last batch kept in the world (frame %u)",frameNo);tracing=was;}
+  }
+  worldEnd();insetCanvas();
+ }
 }
 static void hookDraw(void* self,void* viewport,int blit,unsigned char* hit,int* hitSize,int extra){
  static bool inside;
@@ -696,6 +765,13 @@ static bool hookEngine(){
  LONG got=0;
  if(redirect((void*)origMasterFrame,(void*)hookMasterFrame))got|=2;
  if(redirect((void*)origDrawWorld,(void*)hookDrawWorld))got|=4;
+ // Before Draw, which starts using them.
+ auto nt=(IMAGE_NT_HEADERS*)((char*)render+((IMAGE_DOS_HEADER*)render)->e_lfanew);
+ skyClass=(char*)GetProcAddress(engine,"?PrivateStaticClass@ASkyZoneInfo@@0VUClass@@A");
+ origDrawIcon=(DrawIconFn)GetProcAddress(engine,"?DrawIcon@UCanvas@@UEAAXPEAVUMaterial@@MMMMPEAVFSpanBuffer@@MVFPlane@@2_K@Z");
+ if(nt->FileHeader.TimeDateStamp==renderStamp&&skyClass&&origDrawIcon){
+  coronaReturn=(char*)render+0x34F18;spriteReturn=(char*)render+0x43D57;sceneHooks=redirect((void*)origDrawIcon,(void*)hookDrawIcon)>0;
+ }
  if(got==6&&redirect((void*)origDraw,(void*)hookDraw))got|=1;
  InterlockedOr(&hdr->hooks,got);
  return true;
@@ -782,6 +858,9 @@ extern "C" __declspec(dllexport) void hp2vrStereo(int phase,float shift,int id){
 }
 // For the tests: a stereo frame that draws no world (hookDraw without DrawWorld).
 extern "C" __declspec(dllexport) void hp2vrStereoNoWorld(int id){stereoFrame=true;frameNo++;frameTag=id;}
+// For the tests: what the sky (0) and corona hooks set around their draws.
+extern "C" __declspec(dllexport) void hp2vrEyeScale(float s){eyeScale=s;}
+extern "C" __declspec(dllexport) float hp2vrSpriteDepth(float* z){return spriteDepth(*z);}
 extern "C" __declspec(dllexport) LONG hp2vrContextCalls(){return contextHooked?contextCalls:-1;}
 extern "C" __declspec(dllexport) void hp2vrShiftProj(float* m,float d){shiftProj(m,d);}
 extern "C" __declspec(dllexport) void hp2vrHudRegion(int sx,int sy,float fov,int* nx,int* ny){hudRegion(sx,sy,fov,*nx,*ny);}

@@ -203,7 +203,11 @@ struct Bridge {
    triggers[0]=s.leftTrigger>(ui.held[0]?.35:.7);triggers[1]=s.cast>(ui.held[1]?.35:.7);
    if(flags&1)flags|=(s.leftGrip?8:0)|(triggers[0]?16:0);
   }
-  bool focused=GetForegroundWindow()==window&&!VROverlay()->IsDashboardVisible();
+  // SteamVR has the controllers only while its panel's laser is on. The panel alone is not enough: when its page failed to
+  // load (2026-12-22), the launcher trigger and B stayed dead for that whole SteamVR run.
+  bool panel=VROverlay()->IsDashboardVisible(),laser=sys->IsSteamVRDrawingControllers();
+  {static int was=-1;int st=panel+2*laser;if(st!=was){was=st;printf("SteamVR panel: open %d, laser %d\n",panel,laser);}}
+  bool focused=GetForegroundWindow()==window&&!(panel&&laser);
   frontClick.update(window,focused&&launcher,now);
   bool drink=potionKey.update(potion,focused&&play&&now-last<300&&potionValid&&(flags&1)&&
                               !hud.vendor&&!strstr(info," scene 1"),now);

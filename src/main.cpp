@@ -296,22 +296,6 @@ static int run(IVRSystem* sys){
   // HP2 Extended widens every view for screens wider than 4:3 (its "FOV correction"), portals included:
   // it draws tan(FOV/2) * windowAspect/(4/3) across. Measured from head turns: 124 degrees drawn for 108 asked at 16:9.
   // The height follows from the portal's own width/height.
-  // Numpad 6/4 = everything bigger and closer / smaller and farther, numpad 8/2 = less / more stretched up and down
-  // (5% steps on top of that, saved to HP2VR.ini as FovPct / AspectPct).
-  static int hPct=opt("FovPct",100,50,200),vPct=opt("AspectPct",100,25,400);
-  static bool pad[4];
-  const int padKeys[4]={VK_NUMPAD4,VK_NUMPAD6,VK_NUMPAD2,VK_NUMPAD8};
-  for(int k=0;k<4;k++){
-   bool down=(GetAsyncKeyState(padKeys[k])&0x8000)!=0;
-   if(down&&!pad[k]){
-    int step=k&1?5:-5;
-    if(k<2)hPct=std::clamp(hPct+step,50,200);else vPct=std::clamp(vPct+step,25,400);
-    char v[8];snprintf(v,sizeof(v),"%d",hPct);WritePrivateProfileStringA("HP2VR","FovPct",v,".\\HP2VR.ini");
-    snprintf(v,sizeof(v),"%d",vPct);WritePrivateProfileStringA("HP2VR","AspectPct",v,".\\HP2VR.ini");
-    printf("View tuning: FovPct=%d AspectPct=%d\n",hPct,vPct);
-   }
-   pad[k]=down;
-  }
   bool full=fullSetting&&c.shared.fullFrames();
   bridge.sequential=full?2:sequentialSetting;
   {static int said=-1;int now=full?1:c.shared.live()&&c.shared.hdr->pairFail?2:0;
@@ -321,8 +305,8 @@ static int run(IVRSystem* sys){
   // Each eye is the whole window: full frames ("seq 2", both eyes in one shared frame) and sequential eyes ("seq 1",
   // alternate frames); otherwise both eyes side by side in one frame.
   bool seq=strstr(bridge.info," seq 1")!=nullptr||strstr(bridge.info," seq 2")!=nullptr;
-  double top=area.bottom>16?8.0/area.bottom:0,eyeAspect=aspect/(seq?1:2)/(1-top)*vPct/100;
-  double widen=std::max(1.0,aspect*.75)*hPct/100;
+  double top=area.bottom>16?8.0/area.bottom:0,eyeAspect=aspect/(seq?1:2)/(1-top);
+  double widen=std::max(1.0,aspect*.75);
   // Ask for the FOV that, once widened, covers the headset; then crop to what each eye needs.
   // Drawing wider than the lenses (15% overscan) was tried for the black edges when turning: more black and ~110 ms lag.
   int deg=int(ceil(360/pi*atan(fitStereo(raw,eyeAspect,box)/widen)));

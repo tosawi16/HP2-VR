@@ -122,7 +122,8 @@ int main(){
    assert(SUCCEEDED(gameDev->CreateShaderResourceView(tex,nullptr,&skin[i])));tex->Release();
   }
   void** runtimeTable=*(void***)gameCtx;void* runtimeDraw=runtimeTable[13];  // before any hook
-  for(int frame=0;frame<10;frame++){
+  auto eyeScale=(void(*)(float))GetProcAddress(hook,"hp2vrEyeScale");assert(eyeScale);
+  for(int frame=0;frame<12;frame++){
    // The game's runtime rewrites its own table (frame 1) and might point the context back at it (frame 2): the hook stays.
    if(frame==1){DWORD old;VirtualProtect(&runtimeTable[13],8,PAGE_READWRITE,&old);runtimeTable[13]=runtimeDraw;VirtualProtect(&runtimeTable[13],8,old,&old);}
    if(frame==2)*(void***)gameCtx=runtimeTable;
@@ -136,11 +137,12 @@ int main(){
    stereo(1,2,42+frame);                           // eyes 4 UU apart; the left eye is the game's camera
    gameCtx->PSSetShader(ps,0,0);
    gameCtx->VSSetConstantBuffers(4,1,&meshVars);
-   const bool sky=frame==8;
+   const bool sky=frame==8||frame==10,corona=frame==11;  // 8: by its texture; 10: by its zone; 11: a light twice as far as its corona is drawn
+   if(frame>=10)eyeScale(sky?0:.5f);
    if(frame>=8){
     // Match the front sky pattern, then upload an ordinary texture to the same resource.
     unsigned row[256]={};for(int j=0;j<64;j++)row[j+1]=row[j]+int(!(0x780c200144a00330ULL&(1ULL<<j)));
-    if(!sky)row[1]^=1;
+    if(frame!=8)row[1]^=1;
     ID3D11Resource* tex;skin[4]->GetResource(&tex);D3D11_BOX box={0,0,0,256,1,1};
     gameCtx->UpdateSubresource(tex,0,&box,row,sizeof(row),0);tex->Release();
    }
@@ -171,7 +173,7 @@ int main(){
    // HUD: the top quarter of the view (rows 0..50), full width, not scaled (the engine narrows its canvas instead).
    printf("stereo %d: left %06x %06x right %06x %06x hud %06x %06x below %06x %06x\n",frame,px(160,100),px(96,100),
     px(320+96,100),px(320+160,100),px(150,25),px(320+150,25),px(50,60),px(320+50,60));
-   if(px(160,100)!=0xffffff||px(96,100)!=0||px(320+96,100)!=(sky?0:0xffffff)||px(320+160,100)!=(sky?0xffffff:0)){
+   if(px(160,100)!=0xffffff||px(96,100)!=0||px(320+96,100)!=(sky||corona?0:0xffffff)||px(320+160,100)!=(sky?0xffffff:0)||(corona&&px(320+128,100)!=0xffffff)){
     printf("World disparity lost in frame %d\n",frame);return 10;
    }
    assert(px(150,25)==0xff0000&&px(320+150,25)==0xff0000&&px(50,60)==0&&px(320+50,60)==0);
@@ -222,6 +224,15 @@ int main(){
  assert(parse("VIEW 0",v)&&v[0]==0);
  assert(parse("VIEW 1 2 3 0 0 0 50 104 17",v)&&v[0]==0);  // an eye 50 UU from the head is no eye
  assert(!parse("VR2 1 2",v));
+ // A candle flame, drawn 32 UU nearer than it is: whatever its distance, both eyes must see it at its real depth
+ // (disparity = scale/drawn depth), ahead of the camera and in front of its candle. Not so before: at 33 UU it was seen at 1.
+ auto flame=(float(*)(float*))GetProcAddress(hook,"hp2vrSpriteDepth");assert(flame);
+ const float reals[]={2,20,31,32,33,48,64,100,900};
+ for(float real:reals){
+  float z=real-32,depth=flame(&z),scale=z/depth;
+  assert(fabs(scale/z-1/real)<1e-5&&z>0&&z<real&&(real<64||z==real-32));
+ }
+ puts("flame depth OK");
  // HUD region: 4:3 in the middle; at 16:9 with 104 degrees asked (124 drawn) about 41% across and 55% up.
  auto region=(void(*)(int,int,float,int*,int*))GetProcAddress(hook,"hp2vrHudRegion");assert(region);int nx,ny;
  region(1920,1080,104,&nx,&ny);printf("hud region %dx%d\n",nx,ny);

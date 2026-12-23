@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$version = 'HP2VR v0.1'
+$version = 'HP2VR v0.11'
 $root = Split-Path $PSScriptRoot
 $sys = Join-Path $root 'system'
 Set-Location -LiteralPath $sys
@@ -131,8 +131,9 @@ if(!(Test-Path -LiteralPath $pkgU)){
 $run = $cfg -replace '(?im)^Console=HGame\.HPConsole\r?$',"Console=HP2Controls.VRConsole`r"
 $run = $run -replace '(?im)^WindowedRenderDevice=.*$',"WindowedRenderDevice=ICBINDx11Drv.ICBINDx11RenderDevice`r"
 # Uncapped and without VSync, as in the game's own Game.ini (VR stayed near 55 frames a second without these).
+# 4x anti-aliasing instead of the renderer's own 8x: each eye has more than twice the pixels of 0.1. Texture filtering is 16x already.
 $run = $run -replace '(?im)^\[WinDrv\.WindowsClient\]\r?$',"[WinDrv.WindowsClient]`r`nFrameRateLimit=0`r"
-if($run -notmatch '(?im)^\[ICBINDx11Drv\.ICBINDx11RenderDevice\]'){ $run += "`r`n[ICBINDx11Drv.ICBINDx11RenderDevice]`r`nUseVSync=False`r`n" }
+if($run -notmatch '(?im)^\[ICBINDx11Drv\.ICBINDx11RenderDevice\]'){ $run += "`r`n[ICBINDx11Drv.ICBINDx11RenderDevice]`r`nUseVSync=False`r`nNumAASamples=4`r`n" }
 Write-GameIni $run
 
 # A second companion cannot create its overlay and exits, so close leftovers first.

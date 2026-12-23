@@ -20,7 +20,7 @@ Play *Harry Potter and the Chamber of Secrets* (2002, PC) in first person with S
 You need **Harry Potter and the Chamber of Secrets for PC with HP2 Extended**, its UCC compiler, Windows 10 (1903 or newer) or 11, SteamVR, a PC VR headset and two tracked controllers. The game and HP2 Extended are separate downloads. Development and headset testing used a Quest 2 with SteamVR.
 
 1. Back up your saves and close the game and HP2VR. When upgrading, rename your old `HP2VR` folder first. Keep a copy of `HP2VR.ini` if you want to carry over your settings.
-2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.1.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
+2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.11.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
    ```text
    HP2VR/Launch.cmd
    system/Game.exe
@@ -64,6 +64,7 @@ Button names above follow Touch. Rebind controls under **SteamVR → Controllers
 - This is an experimental, unofficial mod. Story cinematics and menus use a flat screen. VR mode skips the Flying Car level. Launch the regular game to play it. Sword combat has no dedicated VR controls. Fast motion and streaming latency can still affect the edges of the view.
 - If the launcher pointer moves but a click does nothing, give the launcher focus, close the SteamVR dashboard and press the trigger on the hand you are pointing with.
 - If the game stays flat during normal walking, check `HP2VR.log` for **Full frames** and **Mode stereo OK**. For script compilation errors, check `UCC-build.log` and `system/UCC.log`.
+- For a sharper picture on a strong graphics card, add `PictureHeight=1440` (or up to 2160) under `[HP2VR]` in `HP2VR.ini` and restart. The default is 1080. Use 720 if the game runs too slowly.
 - The launcher creates a separate `HP2ControlsVR.ini` and builds the mod's scripts. The companion loads `hp2vrhook.dll` into the running game for stereo rendering. The game and companion exchange control data over local UDP.
 - To uninstall, close both programs. Remove the mod's `HP2VR` folder, its generated `HP2Controls` folder, `system/HP2Controls.u` and the generated `HP2ControlsVR.ini` files in `system` and the game's Documents folder. Keep your saves and original game files.
 

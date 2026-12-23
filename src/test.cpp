@@ -136,14 +136,15 @@ int main(){
   float sq[2][4]={{-1,1,-1,1},{-1,1,-1,1}};
   assert(fitStereo(sq,1,box)==1&&box[1][0]==0&&box[1][3]==1);
   assert(fitStereo(sq,1,box,2)==2&&box[0][0]==.25f&&box[0][3]==.75f);
+  const float whole[2][4]={{0,0,1,1},{0,0,1,1}};
   // Quest 2: 44 deg up (bottom 0.966), 55 deg down (top -1.428). Up is the smaller, top part of the picture.
   float q2[2][4]={{-1.376f,.839f,-1.428f,.966f},{-.839f,1.376f,-1.428f,.966f}};
   vr::HmdMatrix34_t head={};head.m[0][0]=head.m[1][1]=head.m[2][2]=1;head.m[0][3]=.16f;
   for(double angle:{-.1,0.,.1}){
    auto predicted=turnPose(head,angle);
    double expected=angle==0?0:angle-copysign(.0035,angle);
-   assert(fabs(turnAngle(head,predicted,2.56,q2)-expected)<1e-6);
-   assert(turnAngle(head,predicted,1.376,q2)==0);
+   assert(fabs(turnAngle(head,predicted,2.56,q2,whole)-expected)<1e-6);
+   assert(turnAngle(head,predicted,1.376,q2,whole)==0);
    assert(fabs(turnPose(predicted,-angle).m[0][0]-1)<1e-6&&predicted.m[0][3]==head.m[0][3]);
   }
   // Cross the old threshold in both directions. No discontinuities or
@@ -151,13 +152,31 @@ int main(){
   double prior=0;
   for(int i=0;i<=20000;i++){
    double a=i*.00001;
-   double applied=turnAngle(head,turnPose(head,a),2.56,q2);
+   double applied=turnAngle(head,turnPose(head,a),2.56,q2,whole);
    assert(applied>=prior&&applied-prior<=.0000101);
    assert(applied<=a+1e-7&&applied<=.18);
-   assert(fabs(applied+turnAngle(head,turnPose(head,-a),2.56,q2))<1e-7);
+   assert(fabs(applied+turnAngle(head,turnPose(head,-a),2.56,q2,whole))<1e-7);
    prior=applied;
   }
   assert(fabs(prior-.18)<1e-6);
+  {
+   // Full frames' eye pictures, as main.cpp asks for them in a 1920x1080 window: each holds its lens crop and turnSpare
+   // to both sides, no more, at the pixel count asked for and with square pixels.
+   const double aspect=16/9.,tg=tan(125*3.14159265358979/360)*aspect*.75;float uv[2][4];
+   eyeBounds(q2,aspect,tg,box);
+   for(double pixels:{2560*1440.,3200*1800.}){
+    EyePictures p=eyePictures(q2,tg,box,aspect,pixels);const float* b=p.box[0];
+    assert(p.w%8==0&&p.h%8==0&&fabs(p.w*double(p.h)/pixels-1)<.01);
+    assert(fabs(p.w/((b[2]-b[0])*aspect)/(p.h/(b[3]-b[1]))-1)<.01);
+    lensBounds(0,box,p.box,uv);
+    assert(uv[0][0]>.03&&uv[0][2]<.97&&fabs(uv[0][1])<1e-6&&fabs(uv[0][3]-1)<1e-6&&fabs(uv[0][0]-(1-uv[1][2]))<1e-5);
+    for(int side:{-1,1}){
+     double a=turnAngle(head,turnPose(head,.3*side),tg,q2,p.box);
+     assert(fabs(a-turnSpare*side)<1e-5);
+    }
+    printf("eye pictures %ux%u, lens %.0fx%.0f\n",p.w,p.h,(uv[0][2]-uv[0][0])*p.w,(uv[0][3]-uv[0][1])*p.h);
+   }
+  }
   eyeBounds(q2,1,2,box);
   assert(fabs(box[0][1]-(.5-.966/4))<1e-6&&fabs(box[0][3]-(.5+1.428/4))<1e-6);
   static unsigned px[100*10];

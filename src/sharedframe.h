@@ -6,18 +6,23 @@
 #include <windows.h>
 #include <d3d11_1.h>
 #include <stdio.h>
+// What each eye's picture is: w x h pixels that hold the part {left,top,right,bottom} (0..1) of the game's wide picture.
+struct EyePictures{unsigned w,h;float box[2][4];};
 struct SharedFrame{
  unsigned magic,width,height,format;
  volatile LONG generation;  // bumped when the texture is recreated (window resize); the name carries it
  volatile LONG count;       // bumped after every copied frame
  unsigned long long window; // set by HP2VR.exe: only swap chains of this top-level window are shared
  unsigned failWidth,failHeight,failFormat;long failHr;  // the last back buffer that could not be shared, and why
- // Full frames (VRLink sends the view, hook.cpp draws the game once per eye): the texture is two back buffers wide.
- // eyes: 2 when the last shared frame holds the left eye in the left half and the right eye in the right half, else 1.
+ // Full frames (VRLink sends the view, hook.cpp draws the game once per eye): the texture holds two eye pictures side by side.
+ // eyes: 2 when the last shared frame holds the left eye at x 0 and the right eye at x made.w, else 1 (a back buffer at x 0).
  volatile LONG eyes;
  volatile LONG hooks;     // hooked: 1 UGameEngine::Draw, 2 URender::CreateMasterFrame, 4 URender::DrawWorld, 8 the game's D3D11 context
  volatile LONG pairFail;  // set when the right eye stopped reaching the back buffer: full frames are then off for this game
  volatile LONG tag;       // full frames: VRLink's frame id the pair was drawn for (-1 for a single frame)
+ EyePictures ask;         // the eye pictures HP2VR.exe wants (none: the whole picture at the back buffer's size)
+ EyePictures made;        // the ones the last shared pair holds
+ volatile LONG sent;      // the frame id of the newest head pose HP2VR.exe sent to the game
 };
 const unsigned sharedMagic=0x48503256;  // "HP2V"
 // Names carry the game's process id, so a second game (or a test) never meets another one's frames.
@@ -29,7 +34,8 @@ struct SharedReader{
  HANDLE map=nullptr;SharedFrame* hdr=nullptr;LONG gen=-1,count=-1;
  ID3D11Texture2D* tex=nullptr;IDXGIKeyedMutex* km=nullptr;ID3D11Texture2D* copy=nullptr;
  ULONGLONG lastNew=0,retryAt=0;LONG retryGen=-1;
- int eyes=1,tag=-1;  // of the frame next() returned: 2 = both eyes side by side, each hdr->width wide; tag: its frame id
+ int eyes=1,tag=-1;  // of the frame next() returned: 2 = both eyes side by side, as made says; tag: its frame id
+ EyePictures made={};
  // The game can draw full frames: every hook is in and the right eye keeps reaching the back buffer.
  bool fullFrames()const{return live()&&hdr->hooks==15&&!hdr->pairFail;}
  void drop(){if(km)km->Release();if(tex)tex->Release();if(copy)copy->Release();km=nullptr;tex=nullptr;copy=nullptr;gen=-1;}
@@ -85,7 +91,7 @@ struct SharedReader{
   }
   if(km->AcquireSync(0,5)!=S_OK)return nullptr;
   if(hdr->generation!=generation){km->ReleaseSync(0);drop();return nullptr;}
-  ctx->CopyResource(copy,tex);eyes=hdr->eyes==2?2:1;tag=eyes==2?hdr->tag:-1;
+  ctx->CopyResource(copy,tex);eyes=hdr->eyes==2?2:1;tag=eyes==2?hdr->tag:-1;made=hdr->made;
   km->ReleaseSync(0);
   count=c;lastNew=GetTickCount64();
   return copy;

@@ -3,18 +3,23 @@
 //    straight from the game's GPU instead of waiting for the desktop compositor and Windows Graphics Capture.
 // 2. Full frames (idea of The-Logeen/HP2VR, MIT; done here without drawing the game twice): VRLink sends the head's
 //    view every tick (UDP 127.0.0.1:27944). URender::CreateMasterFrame puts the camera at the left eye. The engine
-//    prepares the frame once; every D3D11 draw of URender::DrawWorld is issued a second time into copies of the game's
-//    targets with the projection moved by the eye distance, which makes the right eye. This works because the renderer
+//    prepares the frame once; every D3D11 draw of URender::DrawWorld is issued twice, into two copies of the game's
+//    targets, for the right eye with the projection moved by the eye distance. This works because the renderer
 //    (ICBINDx11, github.com/metallicafan212/ICBINDx11Drv, MIT; its shaders are in the game's Shaders folder) gets points
 //    in camera space and only multiplies them by Proj (cbuffer b0). The game's own HUD, drawn after the world, goes into
 //    both eyes unmoved and shrunk to the middle of the view, where the lenses show it. The renderer's last pass (gamma,
-//    to the back buffer) runs again for the right eye, and both eyes are shared side by side.
+//    to the back buffer) runs for each eye, and both eyes are shared side by side.
+//    The game's view is one wide symmetric picture around both eyes, about a third of which each lens shows. The copies
+//    hold only that part, at a size of their own (EyePictures): the viewport is moved and stretched, so every draw keeps
+//    its direction, also those without Proj, and the engine still culls for the wide view. The window shows the left eye.
 // Build: cl /LD /O2 /MT hook.cpp d3d11.lib dxgi.lib user32.lib ws2_32.lib psapi.lib /Fe:hp2vrhook.dll
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include "sharedframe.h"
 #include <dxgi1_2.h>
 #include <psapi.h>
+#include <mmsystem.h>
+#pragma comment(lib,"winmm.lib")
 #include <math.h>
 #include <stdarg.h>
 #include <intrin.h>
@@ -29,7 +34,11 @@ static volatile LONG ready;
 // Full frames, set by hookDraw for one frame: stereo on, the frame id it was drawn for, frames whose right eye never
 // reached the back buffer (full frames then stop).
 static bool stereoFrame;static int frameTag=-1,missedRight;
-static ID3D11Texture2D* rightOf(ID3D11Resource* r);
+static bool repeat;  // this frame would show the last head pose again: no world, no present (see hookDraw)
+static ID3D11Texture2D* eyeOf(ID3D11Resource* r,int e);
+// The eye pictures of the frame being drawn; askFailed: the asked size could not be made, so the back buffer's is used.
+static EyePictures eye;static bool askFailed;
+static void pickEyes(UINT w,UINT h);
 static void stereoOff();static bool own;static bool worldDrawn();static bool ensureContext();
 // Trace (HP2VR-hook.txt next to the DLL): what the renderer does in a few full frames, to see where the right eye is
 // lost. One frame after 300 world frames and one just before full frames would turn off; at most 4 frames a game.
@@ -69,6 +78,7 @@ static bool share(IDXGISwapChain* s){
  // Only the game window's swap chain: the renderer also presents small helper swap chains.
  DXGI_SWAP_CHAIN_DESC sd;
  if(FAILED(s->GetDesc(&sd))||GetAncestor(sd.OutputWindow,GA_ROOT)!=(HWND)hdr->window)return false;
+ if(repeat)return true;
  if(FAILED(s->GetBuffer(0,__uuidof(ID3D11Texture2D),(void**)&bb)))return true;
  D3D11_TEXTURE2D_DESC d;bb->GetDesc(&d);
  // A back buffer that already failed is not retried every frame.
@@ -76,10 +86,12 @@ static bool share(IDXGISwapChain* s){
  ID3D11Device* owner=nullptr;bb->GetDevice(&owner);
  if(owner!=dev){dropShared();if(ctx)ctx->Release();if(dev)dev->Release();dev=owner;dev->GetImmediateContext(&ctx);owner=nullptr;}
  if(owner)owner->Release();
- if(!shared||hdr->width!=d.Width||hdr->height!=d.Height||hdr->format!=UINT(d.Format)){
+ if(!stereoFrame||!eye.w)pickEyes(d.Width,d.Height);
+ // Room for two eye pictures side by side, or one back buffer.
+ static UINT sharedW,sharedH;const UINT needW=2*eye.w>d.Width?2*eye.w:d.Width,needH=eye.h>d.Height?eye.h:d.Height;
+ if(!shared||hdr->width!=d.Width||hdr->height!=d.Height||hdr->format!=UINT(d.Format)||sharedW!=needW||sharedH!=needH){
   dropShared();
-  // Two back buffers wide, for full frames; single frames use the left half.
-  D3D11_TEXTURE2D_DESC t=d;t.Width=2*d.Width;t.SampleDesc.Count=1;t.SampleDesc.Quality=0;t.Usage=D3D11_USAGE_DEFAULT;t.CPUAccessFlags=0;
+  D3D11_TEXTURE2D_DESC t=d;t.Width=needW;t.Height=needH;t.SampleDesc.Count=1;t.SampleDesc.Quality=0;t.Usage=D3D11_USAGE_DEFAULT;t.CPUAccessFlags=0;
   t.MipLevels=t.ArraySize=1;t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
   t.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
   IDXGIResource1* r=nullptr;wchar_t name[64];LONG g=hdr->generation+1;sharedTexName(name,64,GetCurrentProcessId(),g);
@@ -93,7 +105,9 @@ static bool share(IDXGISwapChain* s){
    hr=dev->CreateTexture2D(&m,nullptr,&resolved);
   }
   if(SUCCEEDED(hr)){
-   hdr->failHr=0;hdr->width=d.Width;hdr->height=d.Height;hdr->format=d.Format;InterlockedExchange(&hdr->generation,g);
+   hdr->failHr=0;hdr->width=d.Width;hdr->height=d.Height;hdr->format=d.Format;sharedW=needW;sharedH=needH;InterlockedExchange(&hdr->generation,g);
+  }else if(!askFailed&&(eye.w!=d.Width||eye.h!=d.Height)){
+   dropShared();askFailed=true;  // the next present tries the back buffer's size
   }else{
    dropShared();hdr->failWidth=d.Width;hdr->failHeight=d.Height;hdr->failFormat=d.Format;hdr->failHr=hr;
   }
@@ -102,10 +116,10 @@ static bool share(IDXGISwapChain* s){
  }
  ID3D11Texture2D* src=bb;
  if(resolved){ctx->ResolveSubresource(resolved,0,bb,0,d.Format);src=resolved;}
- // Full frames: the back buffer is the left eye, its copy (drawn by the duplicated last pass) the right eye.
- ID3D11Texture2D* right=stereoFrame?rightOf(bb):nullptr;
- {char a[80];void** v=ctx?*(void***)ctx:nullptr;trace("present bb %s right %s world %d resolved %d; draws since world %ld (other context %ld %p, off %ld) vtable %p",
-  desc(bb,a),right?"yes":"no",int(worldDrawn()),int(resolved!=nullptr),drawsSeen,drawsOther,otherCtx,drawsOff,(void*)v);drawsSeen=drawsOther=drawsOff=0;}
+ // Full frames: the last pass drew both eyes into copies of the back buffer.
+ ID3D11Texture2D *left=stereoFrame?eyeOf(bb,0):nullptr,*right=left?eyeOf(bb,1):nullptr;
+ {char a[80];void** v=ctx?*(void***)ctx:nullptr;trace("present bb %s eyes %s %ux%u world %d resolved %d; draws since world %ld (other context %ld %p, off %ld) vtable %p",
+  desc(bb,a),right?"yes":"no",eye.w,eye.h,int(worldDrawn()),int(resolved!=nullptr),drawsSeen,drawsOther,otherCtx,drawsOff,(void*)v);drawsSeen=drawsOther=drawsOff=0;}
  if(tracing){tracing=false;traced++;}
  // Only frames that drew the world count: a menu or a loading screen has no world, so no right eye, and that is fine.
  if(stereoFrame&&worldDrawn()&&!right&&++missedRight>=30)InterlockedExchange(&hdr->pairFail,1);  // HP2VR.exe falls back
@@ -113,9 +127,9 @@ static bool share(IDXGISwapChain* s){
  if(right&&resolved)right=nullptr;  // shortcut: a multisampled back buffer is never seen with this renderer; one eye then
  // Skip a copy rather than stall the game when HP2VR.exe is still reading the previous frame.
  if(km&&km->AcquireSync(0,0)==S_OK){
-  ctx->CopySubresourceRegion(shared,0,0,0,0,src,0,nullptr);
-  if(right)ctx->CopySubresourceRegion(shared,0,d.Width,0,0,right,0,nullptr);
-  hdr->eyes=right?2:1;hdr->tag=right?frameTag:-1;
+  ctx->CopySubresourceRegion(shared,0,0,0,0,right?left:src,0,nullptr);
+  if(right)ctx->CopySubresourceRegion(shared,0,eye.w,0,0,right,0,nullptr);
+  hdr->eyes=right?2:1;hdr->tag=right?frameTag:-1;hdr->made=eye;
   km->ReleaseSync(0);
   InterlockedIncrement(&hdr->count);
  }
@@ -124,12 +138,14 @@ static bool share(IDXGISwapChain* s){
 }
 static HRESULT STDMETHODCALLTYPE hookPresent(IDXGISwapChain* s,UINT sync,UINT flags){
  own=true;bool game=!(flags&DXGI_PRESENT_TEST)&&share(s);own=false;if(game)stereoOff();
+ if(game&&repeat)return S_OK;
  HRESULT hr=origPresent(s,sync,flags);
  if(game&&contextHooked)ensureContext();
  return hr;
 }
 static HRESULT STDMETHODCALLTYPE hookPresent1(IDXGISwapChain1* s,UINT sync,UINT flags,const DXGI_PRESENT_PARAMETERS* p){
  own=true;bool game=!(flags&DXGI_PRESENT_TEST)&&share(s);own=false;if(game)stereoOff();
+ if(game&&repeat)return S_OK;
  HRESULT hr=origPresent1(s,sync,flags,p);
  if(game&&contextHooked)ensureContext();
  return hr;
@@ -216,7 +232,7 @@ static void shiftProj(float* m,float d){
  else if(m[3]==0&&m[7]==0&&m[11]==1&&m[15]==0)for(int j=0;j<4;j++)m[12+j]-=d*m[j];
 }
 
-// ---- The right eye: every draw again, into copies of the game's targets ----
+// ---- The eyes: every draw twice, into copies of the game's targets ----
 // ID3D11DeviceContext vtable slots (d3d11.h order; hooktest checks each one fires).
 enum{vtDrawIndexed=12,vtDraw=13,vtMap=14,vtUnmap=15,vtDrawIndexedInstanced=20,vtDrawInstanced=21,vtUpdateSubresource=48,
      vtCopySubresourceRegion=46,vtCopyResource=47,vtClearRTV=50,vtClearDSV=53,vtResolve=57,vtUpdateSubresource1=116};
@@ -261,9 +277,10 @@ static LONG contextCalls;  // for the tests: hooked context calls seen
 
 // stWorld: inside URender::DrawWorld (draws moved for the right eye); stAfter: the HUD and the renderer's last pass.
 enum{stOff,stWorld,stAfter};static int stage;static unsigned frameNo;
-// A copy of one of the game's textures for the right eye; written: the frame that last drew into it.
-// used: the frame that last asked for it (a mirror in use this frame is never recycled).
-struct Mirror{ID3D11Resource* src;ID3D11Texture2D* tex;ID3D11RenderTargetView* rtv;ID3D11DepthStencilView* dsv;
+// A copy of one of the game's window-sized textures for eye e (0 left), as big as the eye's picture; written: the frame
+// that last drew into it. used: the frame that last asked for it (a mirror in use this frame is never recycled).
+// w, h, f: the game's texture.
+struct Mirror{ID3D11Resource* src;int e;ID3D11Texture2D* tex;ID3D11RenderTargetView* rtv;ID3D11DepthStencilView* dsv;
               ID3D11ShaderResourceView* srv;unsigned written,used;UINT w,h;DXGI_FORMAT f;};
 static Mirror mirrors[16];
 static ID3D11Resource* mainRT;  // the world's target (raw: the renderer keeps it alive)
@@ -278,15 +295,25 @@ static bool sameTex(ID3D11Resource* r,Mirror& m){
  D3D11_RESOURCE_DIMENSION dim;r->GetType(&dim);if(dim!=D3D11_RESOURCE_DIMENSION_TEXTURE2D)return false;
  D3D11_TEXTURE2D_DESC d;((ID3D11Texture2D*)r)->GetDesc(&d);return d.Width==m.w&&d.Height==m.h&&d.Format==m.f;
 }
-static Mirror* findMirror(ID3D11Resource* r){
- if(r)for(auto& m:mirrors)if(m.src==r&&m.tex&&sameTex(r,m)){m.used=frameNo;return &m;}
+static Mirror* findMirror(ID3D11Resource* r,int e){
+ if(r)for(auto& m:mirrors)if(m.src==r&&m.e==e&&m.tex&&sameTex(r,m)){m.used=frameNo;return &m;}
  return nullptr;
 }
 static void dropMirror(Mirror& m){
  if(m.rtv)m.rtv->Release();if(m.dsv)m.dsv->Release();if(m.srv)m.srv->Release();if(m.tex)m.tex->Release();m=Mirror{};
 }
-static Mirror* makeMirror(ID3D11Resource* r){
- if(Mirror* m=findMirror(r))return m;
+// The eye pictures for the next frame: what HP2VR.exe asked for, or the whole picture at the back buffer's size (w x h).
+static void pickEyes(UINT w,UINT h){
+ EyePictures a=hdr->ask;bool ok=a.w>=64&&a.h>=64&&a.w<=8192&&a.h<=8192;
+ // The last test keeps the stretched viewport inside Direct3D's limit (32767).
+ for(auto& b:a.box)ok=ok&&b[0]>=0&&b[1]>=0&&b[2]<=1&&b[3]<=1&&b[2]>b[0]&&b[3]>b[1]&&a.w/(b[2]-b[0])<16000&&a.h/(b[3]-b[1])<16000;
+ if(!ok)a={w,h,{{0,0,1,1},{0,0,1,1}}};else if(askFailed){a.w=w;a.h=h;}
+ // Copies of another size, or of textures the game no longer draws to, would only hold video memory.
+ for(auto& m:mirrors)if(m.tex&&(a.w!=eye.w||a.h!=eye.h||frameNo-m.used>600))dropMirror(m);
+ eye=a;
+}
+static Mirror* makeMirror(ID3D11Resource* r,int e){
+ if(Mirror* m=findMirror(r,e))return m;
  if(!r||!dev)return nullptr;
  D3D11_RESOURCE_DIMENSION dim;r->GetType(&dim);if(dim!=D3D11_RESOURCE_DIMENSION_TEXTURE2D)return nullptr;
  // A free slot, or the one unused longest (textures of an old window size).
@@ -295,9 +322,9 @@ static Mirror* makeMirror(ID3D11Resource* r){
  if(!slot)return nullptr;
  dropMirror(*slot);
  D3D11_TEXTURE2D_DESC d;((ID3D11Texture2D*)r)->GetDesc(&d);
- D3D11_TEXTURE2D_DESC c=d;c.Usage=D3D11_USAGE_DEFAULT;c.CPUAccessFlags=0;c.MiscFlags=0;
- if(FAILED(dev->CreateTexture2D(&c,nullptr,&slot->tex)))return nullptr;
- slot->src=r;slot->w=d.Width;slot->h=d.Height;slot->f=d.Format;slot->written=0;slot->used=frameNo;
+ D3D11_TEXTURE2D_DESC c=d;c.Width=eye.w;c.Height=eye.h;c.Usage=D3D11_USAGE_DEFAULT;c.CPUAccessFlags=0;c.MiscFlags=0;
+ if(FAILED(dev->CreateTexture2D(&c,nullptr,&slot->tex))){askFailed=true;return nullptr;}
+ slot->src=r;slot->e=e;slot->w=d.Width;slot->h=d.Height;slot->f=d.Format;slot->written=0;slot->used=frameNo;
  return slot;
 }
 static ID3D11RenderTargetView* mirrorRTV(Mirror* m,ID3D11RenderTargetView* v){
@@ -312,8 +339,26 @@ static ID3D11ShaderResourceView* mirrorSRV(Mirror* m,ID3D11ShaderResourceView* v
  if(!m->srv){D3D11_SHADER_RESOURCE_VIEW_DESC d;v->GetDesc(&d);dev->CreateShaderResourceView(m->tex,&d,&m->srv);}
  return m->srv;
 }
-static ID3D11Texture2D* rightOf(ID3D11Resource* r){
- Mirror* m=findMirror(r);return m&&m->written==frameNo?m->tex:nullptr;
+// Eye e's copy of a texture, when it was drawn into this frame.
+static Mirror* drawnMirror(ID3D11Resource* r,int e){Mirror* m=findMirror(r,e);return m&&m->written==frameNo?m:nullptr;}
+static ID3D11Texture2D* eyeOf(ID3D11Resource* r,int e){Mirror* m=drawnMirror(r,e);return m?m->tex:nullptr;}
+// A viewport of the game's w x h target, moved and stretched so that the part b of the wide picture fills the eye's.
+static D3D11_VIEWPORT eyeViewport(D3D11_VIEWPORT v,UINT w,UINT h,const float* b){
+ const float sx=eye.w/(w*(b[2]-b[0])),sy=eye.h/(h*(b[3]-b[1]));
+ v.TopLeftX=(v.TopLeftX-b[0]*w)*sx;v.TopLeftY=(v.TopLeftY-b[1]*h)*sy;v.Width*=sx;v.Height*=sy;return v;
+}
+// The renderer cuts text with a clip rectangle in the game's own pixels: move it along when viewport v becomes e.
+static D3D11_RECT movedClip(D3D11_RECT r,const D3D11_VIEWPORT& v,const D3D11_VIEWPORT& e){
+ auto x=[&](LONG p){return lroundf(fmaxf(0,e.TopLeftX+(p-v.TopLeftX)*e.Width/v.Width));};
+ auto y=[&](LONG p){return lroundf(fmaxf(0,e.TopLeftY+(p-v.TopLeftY)*e.Height/v.Height));};
+ return {x(r.left),y(r.top),x(r.right),y(r.bottom)};
+}
+// The window shows the left eye's picture enlarged until it fills it, with its proportions and, where it can, its centre kept.
+static D3D11_VIEWPORT windowViewport(D3D11_VIEWPORT v){
+ const float* b=eye.box[0];const float dx=b[2]-b[0],dy=b[3]-b[1],s=1/fminf(dx,dy),w=s*dx*v.Width,h=s*dy*v.Height;
+ v.TopLeftX+=fmaxf(v.Width-w,fminf(0,v.Width*(.5f-s*(.5f-b[0]))));
+ v.TopLeftY+=fmaxf(v.Height-h,fminf(0,v.Height*(.5f-s*(.5f-b[1]))));
+ v.Width=w;v.Height=h;return v;
 }
 // The renderer may have written b0 before it was known: read it back once (one wait for the GPU).
 static void readCB(){
@@ -336,7 +381,8 @@ static bool rightReady(ID3D11DeviceContext* c){
  }
  return true;
 }
-// URender::DrawWorld begins: the right eye starts as a copy of what the game's targets hold (cleared by the renderer).
+// URender::DrawWorld begins: both eyes start cleared, as the renderer has just cleared the game's own targets.
+static float clearColor[4];  // the colour it used
 static bool ensureContext();
 // Hogwarts_Sky faces in Textures/SkyBox.utx (Grounds_hub). The sky camera is
 // inside a small cube. Shift neither eye relative to it: the hills are at infinity.
@@ -409,18 +455,23 @@ static void worldBegin(){
  trace("hooks were %s at world begin (rehooked %ld times so far)",was?"in place":"gone",repatches);
  ID3D11RenderTargetView* rtv=nullptr;ID3D11DepthStencilView* dsv=nullptr;ctx->OMGetRenderTargets(1,&rtv,&dsv);
  ID3D11Resource *rt=nullptr,*ds=nullptr;if(rtv)rtv->GetResource(&rt);if(dsv)dsv->GetResource(&ds);
- Mirror* a=makeMirror(rt);Mirror* b=ds?makeMirror(ds):nullptr;
- mainRT=a?rt:nullptr;
- if(a&&(!ds||b)){
-  oCopy(ctx,a->tex,rt);a->written=frameNo;
-  if(b){oCopy(ctx,b->tex,ds);b->written=frameNo;}
+ bool ok=rt!=nullptr;
+ for(int e=0;e<2&&ok;e++){
+  Mirror *a=makeMirror(rt,e),*b=ds?makeMirror(ds,e):nullptr;
+  ok=a&&mirrorRTV(a,rtv)&&(!ds||(b&&mirrorDSV(b,dsv)));if(!ok)break;
+  oClearRTV(ctx,a->rtv,clearColor);a->written=frameNo;
+  if(b){oClearDSV(ctx,b->dsv,D3D11_CLEAR_DEPTH,1,0);b->written=frameNo;}
+ }
+ mainRT=ok?rt:nullptr;
+ if(ok){
   ID3D11Buffer* cb=nullptr;ctx->VSGetConstantBuffers(0,1,&cb);
   if(cb!=frameCB){frameCB=cb;cbValid=false;if(rightCB)rightCB->Release();rightCB=nullptr;}
   if(cb)cb->Release();
   if(frameCB&&!cbValid)readCB();
   stage=stWorld;
  }
- {char x[80],y[80];trace("world begin rt %s ds %s mirrors %d %d cb %05llx valid %d size %u proj %g %g %g %g | %g %g %g %g",desc(rt,x),desc(ds,y),a!=nullptr,b!=nullptr,
+ {char x[80],y[80];trace("world begin rt %s ds %s eyes %d (%ux%u, left %g %g %g %g) cb %05llx valid %d size %u proj %g %g %g %g | %g %g %g %g",desc(rt,x),desc(ds,y),
+  int(ok),eye.w,eye.h,eye.box[0][0],eye.box[0][1],eye.box[0][2],eye.box[0][3],
   (unsigned long long)frameCB&0xfffff,int(cbValid),cbSize,((float*)cbData)[0],((float*)cbData)[3],((float*)cbData)[11],((float*)cbData)[14],
   ((float*)cbData)[12],((float*)cbData)[13],((float*)cbData)[15],((float*)cbData)[5]);
   void** v=*(void***)ctx;trace("context %p vtable %p hooked %d; draws since last present %ld (other context %ld %p, off %ld)",(void*)ctx,(void*)v,
@@ -454,8 +505,9 @@ static bool pendingMesh(ID3D11DeviceContext* c,ID3D11ShaderResourceView* skin){
 }
 static void stereoOff(){stereoFrame=false;stage=stOff;tailIndices=nullptr;}
 static bool worldDrawn(){return stage==stAfter;}
-// Runs draw (the game's own call), then again for the right eye when it writes the world's target or reads an eye
-// copy: in the world with the moved Proj, after it (HUD, last pass) unmoved. The HUD is shrunk to the middle of the view.
+// Runs draw (the game's own call) once for each eye when it writes the world's target or reads an eye copy: in the world
+// the right eye with the moved Proj, after it (HUD, last pass) unmoved. The game's own scene target is left undrawn (only
+// its last pass read it); a draw to anything else, such as the window, still goes there too.
 template<class F> static void stereoDraw(ID3D11DeviceContext* c,F draw,bool indexed=false){
  drawsSeen++;if(c!=ctx){drawsOther++;otherCtx=c;}else if(stage==stOff)drawsOff++;
  if(stage==stOff||c!=ctx||own){draw();return;}
@@ -463,14 +515,24 @@ template<class F> static void stereoDraw(ID3D11DeviceContext* c,F draw,bool inde
  ID3D11RenderTargetView* rts[8]={};ID3D11DepthStencilView* dsv=nullptr;c->OMGetRenderTargets(8,rts,&dsv);ID3D11RenderTargetView* rtv=rts[0];
  ID3D11Resource* rt=nullptr;if(rtv)rtv->GetResource(&rt);
  ID3D11ShaderResourceView* srv[2]={};c->PSGetShaderResources(0,2,srv);
- Mirror* sm[2]={};bool readsEye=false,sky=false;
+ Mirror* sm[2][2]={};bool readsEye=false,sky=false;  // sm: [eye][slot]
  for(int i=0;i<2;i++)if(srv[i]){
-  ID3D11Resource* r=nullptr;srv[i]->GetResource(&r);sm[i]=findMirror(r);
-  if(i==0&&r&&stage==stWorld&&rt==mainRT&&!sm[i])sky=skyTexture(r);
+  ID3D11Resource* r=nullptr;srv[i]->GetResource(&r);
+  for(int e=0;e<2;e++)sm[e][i]=drawnMirror(r,e);
+  if(!sm[0][i]||!sm[1][i])sm[0][i]=sm[1][i]=nullptr;else readsEye=true;
+  if(i==0&&r&&stage==stWorld&&rt==mainRT&&!findMirror(r,1))sky=skyTexture(r);
   if(r)r->Release();
-  if(sm[i]&&sm[i]->written!=frameNo)sm[i]=nullptr;readsEye|=sm[i]!=nullptr;
  }
- Mirror* m=rt&&(findMirror(rt)||readsEye)?makeMirror(rt):nullptr;
+ // The eyes' targets, both or none.
+ ID3D11RenderTargetView* er[2]={};ID3D11DepthStencilView* ed[2]={};Mirror* m[2]={};
+ bool both=rt&&(readsEye||findMirror(rt,0));
+ {ID3D11Resource* dr=nullptr;if(both&&dsv)dsv->GetResource(&dr);
+  for(int e=0;e<2&&both;e++){
+   m[e]=makeMirror(rt,e);er[e]=m[e]?mirrorRTV(m[e],rtv):nullptr;
+   if(dsv){Mirror* dm=makeMirror(dr,e);ed[e]=dm?mirrorDSV(dm,dsv):nullptr;}
+   both=er[e]&&(!dsv||ed[e]);
+  }
+  if(dr)dr->Release();}
  bool world=stage==stWorld;
  if(stage==stAfter&&tailIndices){
   world=indexed&&rt==mainRT&&!readsEye&&pendingMesh(c,srv[0]);
@@ -480,45 +542,57 @@ template<class F> static void stereoDraw(ID3D11DeviceContext* c,F draw,bool inde
    if(!logged){bool was=tracing;tracing=true;trace("Mesh stereo: kept delayed mesh at world depth (frame %u)",frameNo);tracing=was;logged=true;}
   }
  }
- static int worldDraws,worldDup;if(world){if(!worldDraws)worldDup=0;worldDraws++;if(m)worldDup++;}
- if(tracing&&world&&worldDraws==1){char x[80];trace("first world draw rt %s mirror %d",desc(rt,x),m!=nullptr);}
+ static int worldDraws,worldDup,aniso[17];if(world){if(!worldDraws)worldDup=0;worldDraws++;if(both)worldDup++;}
+ if(tracing&&world&&worldDraws==1){char x[80];trace("first world draw rt %s eyes %d",desc(rt,x),int(both));}
+ // How the world's own textures are filtered: draws by the MaxAnisotropy of the sampler bound at t0 (0: a point sampler).
+ if(tracing&&world){ID3D11SamplerState* s=nullptr;c->PSGetSamplers(0,1,&s);
+  if(s){D3D11_SAMPLER_DESC d;s->GetDesc(&d);aniso[d.Filter!=D3D11_FILTER_ANISOTROPIC?0:d.MaxAnisotropy<16?d.MaxAnisotropy:16]++;s->Release();}}
  if(tracing&&!world){
   char x[80],y[80],z[80];ID3D11Resource *r0=nullptr,*r1=nullptr;if(srv[0])srv[0]->GetResource(&r0);if(srv[1])srv[1]->GetResource(&r1);
-  if(worldDraws){trace("world end: %d draws, %d into the eye copy",worldDraws,worldDup);}
-  trace("after draw rt %s t0 %s t1 %s eye %d %d mirror %d",desc(rt,x),desc(r0,y),desc(r1,z),sm[0]!=nullptr,sm[1]!=nullptr,m!=nullptr);
+  if(worldDraws){trace("world end: %d draws, %d into the eyes",worldDraws,worldDup);
+   for(int i=0;i<17;i++){if(aniso[i])trace("  %d draws with %dx anisotropic filtering",aniso[i],i);aniso[i]=0;}}
+  trace("after draw rt %s t0 %s t1 %s eye %d %d eyes %d",desc(rt,x),desc(r0,y),desc(r1,z),sm[0][0]!=nullptr,sm[0][1]!=nullptr,int(both));
   if(r0)r0->Release();if(r1)r1->Release();
  }
  if(!world)worldDraws=worldDup=0;
- D3D11_VIEWPORT vp,hudVp;UINT n=1;bool hud=!world&&rt&&rt==mainRT;
- if(hud){
-  c->RSGetViewports(&n,&vp);hud=n==1&&vp.Width>=64&&vp.Height>=64;
-  // Not scaled: the canvas itself is narrowed to the HUD region (hookDrawWorld), so text keeps its size (scaling the
-  // viewport made it unreadable, and pulled the world's coronas into the middle). Only moved for the 1.5 m parallax.
-  if(hud){hudVp=vp;
-   float d=hudDisparity(int(vp.Width),int(vp.Height),view.fov,view.shift)/2;hudVp.TopLeftX+=d;c->RSSetViewports(1,&hudVp);hudVp.TopLeftX-=2*d;}
- }
- draw();
- if(m&&rtv){
-  ID3D11RenderTargetView* mr=mirrorRTV(m,rtv);ID3D11DepthStencilView* md=nullptr;
-  if(dsv){ID3D11Resource* dr=nullptr;dsv->GetResource(&dr);Mirror* dm=makeMirror(dr);if(dr)dr->Release();if(dm)md=mirrorDSV(dm,dsv);}
-  if(mr&&(!dsv||md)){
-   c->OMSetRenderTargets(1,&mr,md);
+ if(!both)draw();
+ else{
+  D3D11_VIEWPORT vp={};UINT n=1;c->RSGetViewports(&n,&vp);
+  D3D11_RECT clip={};UINT clips=1;c->RSGetScissorRects(&clips,&clip);clips=clips&&vp.Width>0&&vp.Height>0;
+  auto setView=[&](const D3D11_VIEWPORT& to){c->RSSetViewports(1,&to);if(clips){D3D11_RECT r=movedClip(clip,vp,to);c->RSSetScissorRects(1,&r);}};
+  if(tracing&&!world&&clips){ID3D11RasterizerState* rs=nullptr;D3D11_RASTERIZER_DESC d={};c->RSGetState(&rs);if(rs){rs->GetDesc(&d);rs->Release();}
+   trace("  clip %s %ld %ld %ld %ld",d.ScissorEnable?"on":"off",clip.left,clip.top,clip.right,clip.bottom);}
+  // The HUD is not scaled: the canvas itself is narrowed to the HUD region (hookDrawWorld), so text keeps its size (scaling
+  // the viewport made it unreadable, and pulled the world's coronas into the middle). Only moved for the 1.5 m parallax.
+  const bool hud=!world&&!readsEye&&rt==mainRT&&vp.Width>=64&&vp.Height>=64;
+  const float apart=hud?hudDisparity(int(vp.Width),int(vp.Height),view.fov,view.shift)/2/vp.Width:0;
+  auto bindEye=[&](int e){  // the eye's copies in place of the textures the draw reads
    ID3D11ShaderResourceView* ms[2]={srv[0],srv[1]};
-   for(int i=0;i<2;i++)if(sm[i])ms[i]=mirrorSRV(sm[i],srv[i]);
-   if(readsEye)c->PSSetShaderResources(0,2,ms);
-   if(hud)c->RSSetViewports(1,&hudVp);  // the right eye's copy of the HUD
+   for(int i=0;i<2;i++)if(sm[e][i])ms[i]=mirrorSRV(sm[e][i],srv[i]);
+   c->PSSetShaderResources(0,2,ms);
+  };
+  static const float whole[4]={0,0,1,1};
+  for(int e=0;e<2;e++){
+   D3D11_VIEWPORT ev=eyeViewport(vp,m[e]->w,m[e]->h,readsEye?whole:eye.box[e]);
+   ev.TopLeftX+=(e?-apart:apart)*ev.Width;
+   c->OMSetRenderTargets(1,&er[e],ed[e]);setView(ev);
+   if(readsEye)bindEye(e);
    ID3D11Buffer* vcb=nullptr;bool moved=false;
-   if(sky){static bool logged=false;if(!logged){bool was=tracing;tracing=true;trace("Hogwarts sky: zero disparity");tracing=was;logged=true;}}
-   if(world&&!sky){c->VSGetConstantBuffers(0,1,&vcb);if(vcb&&vcb==frameCB&&rightReady(c)){c->VSSetConstantBuffers(0,1,&rightCB);moved=true;}}
+   if(e&&sky){static bool logged=false;if(!logged){bool was=tracing;tracing=true;trace("Hogwarts sky: zero disparity");tracing=was;logged=true;}}
+   if(e&&world&&!sky){c->VSGetConstantBuffers(0,1,&vcb);if(vcb&&vcb==frameCB&&rightReady(c)){c->VSSetConstantBuffers(0,1,&rightCB);moved=true;}}
    draw();
-   m->written=frameNo;
+   m[e]->written=frameNo;
    if(moved)c->VSSetConstantBuffers(0,1,&vcb);
    if(vcb)vcb->Release();
-   if(readsEye)c->PSSetShaderResources(0,2,srv);
-   c->OMSetRenderTargets(8,rts,dsv);
   }
+  c->OMSetRenderTargets(8,rts,dsv);
+  if(rt!=mainRT){
+   setView(readsEye?windowViewport(vp):vp);if(readsEye)bindEye(0);
+   draw();
+  }
+  c->RSSetViewports(n,&vp);if(clips)c->RSSetScissorRects(1,&clip);
+  if(readsEye)c->PSSetShaderResources(0,2,srv);
  }
- if(hud)c->RSSetViewports(1,&vp);
  for(auto v:rts)if(v)v->Release();if(dsv)dsv->Release();if(rt)rt->Release();for(auto s:srv)if(s)s->Release();
 }
 static void STDMETHODCALLTYPE hkDrawIndexed(ID3D11DeviceContext* c,UINT n,UINT first,INT base){stereoDraw(c,[&]{oDrawIndexed(c,n,first,base);},true);}
@@ -556,41 +630,43 @@ static void STDMETHODCALLTYPE hkUpdate(ID3D11DeviceContext* c,ID3D11Resource* r,
 static void STDMETHODCALLTYPE hkUpdate1(ID3D11DeviceContext* c,ID3D11Resource* r,UINT sub,const D3D11_BOX* box,const void* src,UINT rp,UINT dp,UINT fl){
  skyUpload(r,sub,box,src,rp);copyCB(r,box,src);oUpdate1(c,r,sub,box,src,rp,dp,fl);
 }
-// Clears of a target that has a right-eye copy clear the copy too.
+// Clears of a target that has eye copies clear the copies too.
 static void STDMETHODCALLTYPE hkClearRTV(ID3D11DeviceContext* c,ID3D11RenderTargetView* v,const FLOAT col[4]){
  oClearRTV(c,v,col);
- if(stage==stOff||c!=ctx||!v)return;
- ID3D11Resource* r=nullptr;v->GetResource(&r);Mirror* m=findMirror(r);
- {char a[80];trace("clear %s mirror %d",desc(r,a),m!=nullptr);}
+ if(c!=ctx||!v)return;
+ if(stage==stOff){memcpy(clearColor,col,sizeof(clearColor));return;}
+ ID3D11Resource* r=nullptr;v->GetResource(&r);
+ {char a[80];trace("clear %s eyes %d",desc(r,a),findMirror(r,0)!=nullptr);}
+ for(int e=0;e<2;e++)if(Mirror* m=findMirror(r,e))if(auto mv=mirrorRTV(m,v)){oClearRTV(c,mv,col);m->written=frameNo;}
  if(r)r->Release();
- if(m)if(auto mv=mirrorRTV(m,v)){oClearRTV(c,mv,col);m->written=frameNo;}
 }
 static void STDMETHODCALLTYPE hkClearDSV(ID3D11DeviceContext* c,ID3D11DepthStencilView* v,UINT fl,FLOAT z,UINT8 st){
  oClearDSV(c,v,fl,z,st);
  if(stage==stOff||c!=ctx||!v)return;
- ID3D11Resource* r=nullptr;v->GetResource(&r);Mirror* m=findMirror(r);if(r)r->Release();
- if(m)if(auto mv=mirrorDSV(m,v))oClearDSV(c,mv,fl,z,st);
+ ID3D11Resource* r=nullptr;v->GetResource(&r);
+ for(int e=0;e<2;e++)if(Mirror* m=findMirror(r,e))if(auto mv=mirrorDSV(m,v))oClearDSV(c,mv,fl,z,st);
+ if(r)r->Release();
 }
-// A copy or resolve of a texture the right eye drew into this frame (MSAA resolve, the renderer's screen copy) is
-// repeated between the eye copies.
-static Mirror* copiedEye(ID3D11DeviceContext* c,ID3D11Resource* src){
- if(stage==stOff||c!=ctx||own)return nullptr;
- Mirror* m=findMirror(src);return m&&m->written==frameNo?m:nullptr;
+// A copy or resolve of a texture the eyes drew into this frame (MSAA resolve, the renderer's screen copy) is repeated
+// between the eye copies.
+static Mirror* copiedEye(ID3D11DeviceContext* c,ID3D11Resource* src,int e){
+ return stage==stOff||c!=ctx||own?nullptr:drawnMirror(src,e);
 }
 static void STDMETHODCALLTYPE hkCopyRegion(ID3D11DeviceContext* c,ID3D11Resource* dst,UINT ds,UINT x,UINT y,UINT z,ID3D11Resource* src,UINT ss,const D3D11_BOX* box){
  oCopyRegion(c,dst,ds,x,y,z,src,ss,box);
- if(stage!=stOff&&c==ctx&&!own){char a[80],b[80];trace("copy region %s <- %s eye %d",desc(dst,a),desc(src,b),copiedEye(c,src)!=nullptr);}
- if(Mirror* m=copiedEye(c,src))if(Mirror* d=makeMirror(dst)){oCopyRegion(c,d->tex,ds,x,y,z,m->tex,ss,box);d->written=frameNo;}
+ if(stage!=stOff&&c==ctx&&!own){char a[80],b[80];trace("copy region %s <- %s eye %d box %d at %u %u",desc(dst,a),desc(src,b),copiedEye(c,src,0)!=nullptr,int(box!=nullptr),x,y);}
+ // shortcut: only a whole copy is repeated; the renderer makes no other of its screen. Scale the box by the eye's part if one shows up.
+ if(!box&&!x&&!y)for(int e=0;e<2;e++)if(Mirror* m=copiedEye(c,src,e))if(Mirror* d=makeMirror(dst,e)){oCopyRegion(c,d->tex,ds,0,0,z,m->tex,ss,nullptr);d->written=frameNo;}
 }
 static void STDMETHODCALLTYPE hkCopy(ID3D11DeviceContext* c,ID3D11Resource* dst,ID3D11Resource* src){
  oCopy(c,dst,src);
- if(stage!=stOff&&c==ctx&&!own){char a[80],b[80];trace("copy %s <- %s eye %d",desc(dst,a),desc(src,b),copiedEye(c,src)!=nullptr);}
- if(Mirror* m=copiedEye(c,src))if(Mirror* d=makeMirror(dst)){oCopy(c,d->tex,m->tex);d->written=frameNo;}
+ if(stage!=stOff&&c==ctx&&!own){char a[80],b[80];trace("copy %s <- %s eye %d",desc(dst,a),desc(src,b),copiedEye(c,src,0)!=nullptr);}
+ for(int e=0;e<2;e++)if(Mirror* m=copiedEye(c,src,e))if(Mirror* d=makeMirror(dst,e)){oCopy(c,d->tex,m->tex);d->written=frameNo;}
 }
 static void STDMETHODCALLTYPE hkResolve(ID3D11DeviceContext* c,ID3D11Resource* dst,UINT ds,ID3D11Resource* src,UINT ss,DXGI_FORMAT f){
  oResolve(c,dst,ds,src,ss,f);
- if(stage!=stOff&&c==ctx&&!own){char a[80],b[80];trace("resolve %s <- %s eye %d",desc(dst,a),desc(src,b),copiedEye(c,src)!=nullptr);}
- if(Mirror* m=copiedEye(c,src))if(Mirror* d=makeMirror(dst)){oResolve(c,d->tex,ds,m->tex,ss,f);d->written=frameNo;}
+ if(stage!=stOff&&c==ctx&&!own){char a[80],b[80];trace("resolve %s <- %s eye %d",desc(dst,a),desc(src,b),copiedEye(c,src,0)!=nullptr);}
+ for(int e=0;e<2;e++)if(Mirror* m=copiedEye(c,src,e))if(Mirror* d=makeMirror(dst,e)){oResolve(c,d->tex,ds,m->tex,ss,f);d->written=frameNo;}
 }
 // Points the context at our table (see Swap). Again whenever the context's table pointer is not ours (a new context, or
 // the runtime set it back); the table is rebuilt from the runtime's current entries each time.
@@ -701,6 +777,7 @@ static void hookRenderer(void* frame){
  if(*slot!=(void*)hookSceneNode)patch(slot,(void*)hookSceneNode,(void**)&origSceneNode);
 }
 static void hookDrawWorld(void* self,void* frame){
+ if(repeat){insetCanvas();return;}  // the HUD is laid out as in the frames that are shown
  static int depth;
  // Only the player's view (the first DrawWorld of a frame); portals drawn from the canvas later are left alone.
  bool outer=stereoFrame&&!depth&&!worldSeen&&ctx;
@@ -718,14 +795,24 @@ static void hookDrawWorld(void* self,void* frame){
   worldEnd();insetCanvas();
  }
 }
+// One frame per head pose. Left alone the game drew each pose two or three times when the graphics card was the limit
+// (70 frames a second for 29 poses), and HP2VR.exe's own work waited behind those frames.
+static void waitPose(){
+ static bool fine=timeBeginPeriod(1)==TIMERR_NOERROR;(void)fine;  // Sleep(1) is 1 to 2 ms with it, else up to 16
+ for(int i=0;i<25&&hdr->sent==frameTag;i++)Sleep(1);  // a silent HP2VR.exe: on after 25 to 50 ms
+}
 static void hookDraw(void* self,void* viewport,int blit,unsigned char* hit,int* hitSize,int extra){
  static bool inside;
  pollView();if(!inside)ensureContext();
  bool on=!inside&&view.on&&GetTickCount64()-view.time<250&&!hit&&hdr&&hdr->window&&shared&&ctx&&contextHooked&&!hdr->pairFail;
  if(!on){origDraw(self,viewport,blit,hit,hitSize,extra);return;}
- inside=true;stereoFrame=true;frameSet=worldSeen=false;frameNo++;frameTag=view.id;drawViewport=viewport;
+ // The game reads a pose in one tick and draws with it in the next. The frame between would be the last one again, at full
+ // cost; it is run without its world, because the game skips a whole tick when its Draw is skipped (then no pose comes at all).
+ static ULONGLONG drawnAt;repeat=frameTag==view.id&&GetTickCount64()-drawnAt<60;if(!repeat)drawnAt=GetTickCount64();
+ inside=true;stereoFrame=true;frameSet=worldSeen=false;frameNo++;pickEyes(hdr->width,hdr->height);frameTag=view.id;drawViewport=viewport;
  origDraw(self,viewport,blit,hit,hitSize,extra);  // Present (inside, from the viewport's Unlock) shares both eyes
- restoreCanvas();stereoOff();inside=false;
+ restoreCanvas();stereoOff();inside=repeat=false;
+ waitPose();
 }
 // Points every vtable slot (and stored pointer) holding target in the game's own modules at hook; returns the count.
 static int redirect(void* target,void* hook){
@@ -852,7 +939,7 @@ extern "C" __declspec(dllexport) int hp2vrParseView(const char* s,float* out){
 // For the tests, what hookDraw and hookDrawWorld do around the game's draws: 1 a stereo frame starts and its world
 // begins (half eye distance shift, frame id), 2 the world ends, 0 the frame ends without a present.
 extern "C" __declspec(dllexport) void hp2vrStereo(int phase,float shift,int id){
- if(phase==1){ensureContext();view.shift=shift;view.fov=90;stereoFrame=true;frameNo++;frameTag=id;eyeDist=2*shift;worldBegin();}
+ if(phase==1){ensureContext();view.shift=shift;view.fov=90;stereoFrame=true;frameNo++;pickEyes(hdr->width,hdr->height);frameTag=id;eyeDist=2*shift;worldBegin();}
  else if(phase==2&&stage==stWorld)worldEnd();
  else if(phase==0)stereoOff();
 }

@@ -2,12 +2,26 @@
 // and SharedReader on a second device reads the same color back.
 // Build: cl /O2 /MT hooktest.cpp d3d11.lib dxgi.lib user32.lib d3dcompiler.lib  (hp2vrhook.dll next to it)
 #include "sharedframe.h"
+#include "controls.h"
+#include "turn.h"
 #include <d3dcompiler.h>
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
 static void* topoReal;static int topoCalls;
 static void STDMETHODCALLTYPE topoSpy(ID3D11DeviceContext* c,D3D11_PRIMITIVE_TOPOLOGY t){topoCalls++;((void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,D3D11_PRIMITIVE_TOPOLOGY))topoReal)(c,t);}
+// The middle of the pixels of one colour (white: the world, red: the HUD) in a part of a texture, 0..1 of that part.
+static bool middle(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* t,UINT x0,UINT w,UINT h,bool white,double at[2]){
+ D3D11_TEXTURE2D_DESC d;t->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;
+ ID3D11Texture2D* st;if(FAILED(dev->CreateTexture2D(&d,nullptr,&st)))return false;
+ ctx->CopyResource(st,t);D3D11_MAPPED_SUBRESOURCE m;if(FAILED(ctx->Map(st,0,D3D11_MAP_READ,0,&m)))return false;
+ double sx=0,sy=0,n=0;
+ for(UINT y=0;y<h;y++)for(UINT x=0;x<w;x++){
+  unsigned p=((unsigned*)((char*)m.pData+y*m.RowPitch))[x0+x];int r=(p>>16)&255,g=(p>>8)&255;
+  if(r>128&&(g>128)==white){sx+=x+.5;sy+=y+.5;n++;}
+ }
+ ctx->Unmap(st,0);st->Release();at[0]=sx/n/w;at[1]=sy/n/h;return n>0;
+}
 int main(){
  setvbuf(stdout,nullptr,_IONBF,0);  // an assert aborts: what was printed stays
  HWND w=CreateWindowExW(0,L"STATIC",L"hooktest",WS_POPUP,0,0,320,200,nullptr,nullptr,nullptr,nullptr);
@@ -64,9 +78,9 @@ int main(){
   auto calls=(LONG(*)())GetProcAddress(hook,"hp2vrContextCalls");assert(calls);
   const char* src=
    "cbuffer F:register(b0){matrix Proj;};Texture2D T:register(t0);"
-   "float4 vs(float3 p:P,float4 c:C,out float4 col:C):SV_Position{col=c;return mul(float4(p,1),Proj);}"
+   "float4 vs(float3 p:P,float4 c:C,out float4 col:C,out float2 uv:U):SV_Position{col=c;float4 o=mul(float4(p,1),Proj);uv=float2(o.x,-o.y)/o.w*.5+.5;return o;}"
    "float4 ps(float4 pos:SV_Position,float4 col:C):SV_Target{return col;}"
-   "float4 last(float4 pos:SV_Position,float4 col:C):SV_Target{return T.Load(int3(pos.xy,0));}";
+   "float4 last(float4 pos:SV_Position,float4 col:C,float2 uv:U):SV_Target{float w,h;T.GetDimensions(w,h);return T.Load(int3(uv*float2(w,h),0));}";
   ID3DBlob *vb,*pb,*lb;
   assert(SUCCEEDED(D3DCompile(src,strlen(src),0,0,0,"vs","vs_5_0",0,0,&vb,0)));
   assert(SUCCEEDED(D3DCompile(src,strlen(src),0,0,0,"ps","ps_5_0",0,0,&pb,0)));
@@ -183,6 +197,74 @@ int main(){
   }
   gameCtx->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
   ID3D11Buffer* empty=nullptr;gameCtx->VSSetConstantBuffers(4,1,&empty);
+  // The eyes' own pictures: whatever part of the game's wide view they hold and at whatever size, a point of the world and
+  // one of the HUD must be seen in the same direction as when each eye had the whole view. HP2VR.exe's own bounds and turn
+  // correction are used, and SteamVR's rule: the bounds span the headset's tangents.
+  {
+   const float raw[2][4]={{-1,.7f,-.7f,.6f},{-.7f,1,-.7f,.6f}},whole[2][4]={{0,0,1,1},{0,0,1,1}};
+   const double aspect=1.6,tg=1.2;float box[2][4];eyeBounds(raw,aspect,tg,box);  // 90 degrees asked, widened
+   const float wide[16]={float(1/tg),0,0,0, 0,float(aspect/tg),0,0, 0,0,.5f,0, 0,0,1,0};
+   TurnPass turn;assert(turn.init(dev));
+   ID3D11ShaderResourceView* none=nullptr;gameCtx->PSSetShaderResources(0,1,&none);
+   const float points[3][2]={{0,0},{-.5f,-.4f},{.5f,.4f}};const float hudAt[2]={.1125f,-.5625f},half=.0375f;
+   // The HUD here is a red sheet over everything that the clip rectangle cuts down to its place, as the renderer clips text.
+   D3D11_RASTERIZER_DESC rd={D3D11_FILL_SOLID,D3D11_CULL_NONE};rd.DepthClipEnable=TRUE;rd.ScissorEnable=TRUE;
+   ID3D11RasterizerState* clipped;assert(SUCCEEDED(gameDev->CreateRasterizerState(&rd,&clipped)));
+   const D3D11_RECT clip={170,170,180,180};gameCtx->RSSetScissorRects(1,&clip);  // hudAt and half in the 320x200 window
+   for(auto& p:points){
+    double seen[2][2][2][2];  // [whole, own picture][eye][world, HUD][right, up]
+    quad(verts,(p[0]-half)*100,(p[1]-half)*100,(p[0]+half)*100,(p[1]+half)*100,100,1,1,1);
+    quad(verts+6,-2,-2,2,2,1,1,0,0);
+    quad(verts+12,-2,-2,2,2,1,0,0,0);
+    for(int own=0;own<2;own++){
+     r.hdr->ask=own?eyePictures(raw,tg,box,aspect,640*400):EyePictures{};
+     gameCtx->OMSetRenderTargets(1,&sceneRT,nullptr);gameCtx->ClearRenderTargetView(sceneRT,black);
+     gameCtx->UpdateSubresource(cb,0,nullptr,wide,0,0);gameCtx->UpdateSubresource(vbuf,0,nullptr,verts,0,0);
+     stereo(1,2,90+own);gameCtx->PSSetShader(ps,0,0);gameCtx->Draw(6,0);stereo(2,0,0);
+     gameCtx->RSSetState(clipped);gameCtx->Draw(6,6);gameCtx->RSSetState(nullptr);
+     gameCtx->OMSetRenderTargets(1,&rtv,nullptr);gameCtx->PSSetShaderResources(0,1,&sceneSRV);gameCtx->PSSetShader(last,0,0);gameCtx->Draw(6,12);
+     gameCtx->PSSetShaderResources(0,1,&none);
+     UINT n=1;D3D11_VIEWPORT after;gameCtx->RSGetViewports(&n,&after);assert(!memcmp(&after,&vp,sizeof(vp)));  // left as it was
+     D3D11_RECT kept={};n=1;gameCtx->RSGetScissorRects(&n,&kept);assert(n==1&&!memcmp(&kept,&clip,sizeof(clip)));
+     double shown[2];assert(middle(gameDev,gameCtx,bb,0,320,200,true,shown));  // the window, before it is presented
+     sc->Present(0,0);
+     got=nullptr;for(int i=0;i<200&&!got;i++){got=r.next(dev,ctx,w);if(!got)Sleep(2);}
+     assert(got&&r.eyes==2&&r.tag==90+own);
+     const EyePictures& made=r.made;
+     // It shows the left eye across its full width, in proportion: 1/(right-left) times larger than the whole view.
+     {const float* b=made.box[0];const double big=1/(b[2]-b[0]),u=(.5+p[0]/(2*tg)-b[0])*big,v=(.5-p[1]*aspect/(2*tg)-b[1])*big;
+      printf("window: %.3f %.3f, wanted %.3f and %.3f less at most %.3f\n",shown[0],shown[1],u,v,(b[3]-b[1])*big-1);
+      assert(fabs(shown[0]-u)<.005&&shown[1]<v+.005&&shown[1]>v-((b[3]-b[1])*big-1)-.005);}
+     printf("eye pictures %ux%u of %.3f %.3f %.3f %.3f\n",made.w,made.h,made.box[0][0],made.box[0][1],made.box[0][2],made.box[0][3]);
+     if(own)assert(!memcmp(&made,&r.hdr->ask,sizeof(made))&&made.box[0][2]-made.box[0][0]<.9f);
+     else assert(made.w==320&&made.h==200&&!memcmp(made.box,whole,sizeof(whole)));
+     // Each eye into its own texture and through the turn correction, as in HP2VR.exe.
+     D3D11_TEXTURE2D_DESC d;got->GetDesc(&d);d.Width=made.w;d.Height=made.h;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=0;
+     ID3D11Texture2D* eyes[2];float uv[2][4];lensBounds(0,box,made.box,uv);turn.reset();
+     for(UINT e=0;e<2;e++){assert(SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&eyes[e])));
+      D3D11_BOX one={e*made.w,0,0,(e+1)*made.w,made.h,1};ctx->CopySubresourceRegion(eyes[e],0,0,0,0,got,0,&one);}
+     for(double yaw:{0.,.05})for(int e=0;e<2;e++)for(int hud=0;hud<2;hud++){
+      assert(turn.draw(dev,ctx,eyes,yaw,tg,made.box,uv));
+      double at[2];assert(middle(dev,ctx,turn.target[e].Get(),0,made.w,made.h,!hud,at));
+      double x=raw[e][0]+(at[0]-uv[e][0])/(uv[e][2]-uv[e][0])*(raw[e][1]-raw[e][0]);
+      double y=raw[e][3]-(at[1]-uv[e][1])/(uv[e][3]-uv[e][1])*(raw[e][3]-raw[e][2]);
+      // Where it must be: the point itself, the right eye 4 UU to the side, the HUD 1.5 m away; then turned by yaw.
+      double wx=hud?hudAt[0]+(e?-1:1)*2/60./1.5:p[0]-(e?.04:0),wy=hud?hudAt[1]:p[1];
+      double z=cos(yaw)+sin(yaw)*wx;wx=(cos(yaw)*wx-sin(yaw))/z;wy/=z;
+      const double pixel=2*tg/(made.w/(made.box[e][2]-made.box[e][0]));
+      printf(" %s eye %d %s yaw %.2f: seen %.4f %.4f, wanted %.4f %.4f (pixel %.4f)\n",own?"own":"whole",e,hud?"hud":"world",yaw,x,y,wx,wy,pixel);
+      if(fabs(x-wx)>.6*pixel||fabs(y-wy)>.6*pixel){puts("Direction changed");return 12;}
+      if(yaw==0){seen[own][e][hud][0]=x;seen[own][e][hud][1]=y;
+       if(own)for(int i=0;i<2;i++)assert(fabs(seen[1][e][hud][i]-seen[0][e][hud][i])<2*tg/320);}
+     }
+     for(auto t:eyes)t->Release();
+    }
+   }
+   // An impossible request is answered with the whole view.
+   r.hdr->ask.box[0][2]=2;stereo(1,2,1);stereo(0,0,0);sc->Present(0,0);got=nullptr;for(int i=0;i<200&&!got;i++){got=r.next(dev,ctx,w);if(!got)Sleep(2);}
+   D3D11_TEXTURE2D_DESC d;assert(got);got->GetDesc(&d);assert(d.Width==640&&d.Height==200);
+   clipped->Release();r.hdr->ask={};puts("directions OK");
+  }
   indices->Release();meshVars->Release();tileVars->Release();for(auto s:skin)s->Release();
   assert(calls()>=6);
   // Proj moved for the right eye, in both layouts: a point 4 UU right of the camera lands where the left eye sees x=0.

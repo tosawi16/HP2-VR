@@ -1,4 +1,4 @@
-﻿#include "controls.h"
+#include "controls.h"
 #include "actions.h"
 #include "launcher.h"
 using namespace vr;

@@ -46,12 +46,15 @@ struct Capture{
  // Tag of the newest window image, its eyes copied when tagged; -1 untagged, -3 capture unusable.
  // Frames shared by hp2vrhook.dll inside the game (no desktop compositor in between); window capture while they are not coming.
  SharedReader shared;ID3D11Texture2D* stage16=nullptr;
- // Eye textures follow the source: BGRA from window capture, linear FP16 from the game's own frames.
- DXGI_FORMAT eyeFormat=DXGI_FORMAT_B8G8R8A8_UNORM;
- bool eyesAs(DXGI_FORMAT f){
-  if(f==eyeFormat&&eyes[0])return true;
-  turn.reset();paired=false;
-  D3D11_TEXTURE2D_DESC d={};d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+ // Eye textures follow the source: BGRA from window capture, linear FP16 from the game's own frames, of the window's size
+ // or the full frames' own. part: what of the game's wide picture each holds {left,top,right,bottom}.
+ DXGI_FORMAT eyeFormat=DXGI_FORMAT_B8G8R8A8_UNORM;UINT eyeW=0,eyeH=0;
+ float part[2][4]={{0,0,1,1},{0,0,1,1}};
+ void wholePart(){for(auto& p:part){p[0]=p[1]=0;p[2]=p[3]=1;}}
+ bool eyesAs(DXGI_FORMAT f,UINT w,UINT h){
+  if(f==eyeFormat&&w==eyeW&&h==eyeH&&eyes[0])return true;
+  turn.reset();paired=false;eyeW=w;eyeH=h;
+  D3D11_TEXTURE2D_DESC d={};d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
   d.Format=f;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
   for(int e=0;e<2;e++){if(eyes[e])eyes[e]->Release();eyes[e]=nullptr;have[e]=false;}
   eyeFormat=f;
@@ -80,17 +83,19 @@ struct Capture{
    x=at.x-fb.left;y=at.y-fb.top;
   }
   D3D11_TEXTURE2D_DESC sd;screen->GetDesc(&sd);
-  if(x<0||y<0||x+width>int(sd.Width)||y+height>int(sd.Height))return lastGrab=-1;
-  if(!eyesAs(sd.Format))return lastGrab=-1;
-  if(shared.live()&&shared.eyes==2&&shared.tag>=0&&width<=int(shared.hdr->width)){
-   // Full frames: the left eye in the left half, the right eye in the right half, drawn for the frame id the hook
+  const EyePictures& pair=shared.made;
+  if(shared.live()&&shared.eyes==2&&shared.tag>=0&&2*pair.w<=sd.Width&&pair.h<=sd.Height){
+   // Full frames: the left eye's picture and right of it the right eye's, drawn for the frame id the hook
    // passed along (no tag in the picture: the game's HUD is drawn over the middle of it).
+   if(!eyesAs(sd.Format,pair.w,pair.h))return lastGrab=-1;
    for(int e=0;e<2;e++){
-    UINT x0=e*shared.hdr->width;D3D11_BOX half={x0,0,0,x0+UINT(width),UINT(height),1};
-    ctx->CopySubresourceRegion(eyes[e],0,0,0,0,screen,0,&half);have[e]=true;pose[e]=bridge.sent[shared.tag&255];
+    D3D11_BOX one={e*pair.w,0,0,(e+1)*pair.w,pair.h,1};
+    ctx->CopySubresourceRegion(eyes[e],0,0,0,0,screen,0,&one);have[e]=true;pose[e]=bridge.sent[shared.tag&255];
    }
+   memcpy(part,pair.box,sizeof(part));
    paired=true;return lastGrab=shared.tag&255;
   }
+  if(x<0||y<0||x+width>int(sd.Width)||y+height>int(sd.Height))return lastGrab=-1;
   bool half=sd.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
   ID3D11Texture2D*& st=half?stage16:stage;
   if(!st){
@@ -115,7 +120,8 @@ struct Capture{
    ctx->Unmap(st,0);
   }
   if(tag>=0){
-   paired=false;
+   if(!eyesAs(sd.Format,width,height))return lastGrab=-1;
+   paired=false;wholePart();
    D3D11_BOX all={UINT(x),UINT(y),0,UINT(x+width),UINT(y+height),1};
    int e=(tag>>8)&1;  // eye bit: 1 only for the right eye of sequential frames
    ctx->CopySubresourceRegion(eyes[e],0,0,0,0,screen,0,&all);ctx->Flush();
@@ -133,6 +139,9 @@ struct Capture{
   HRESULT hr=D3D11CreateDevice(adapter,adapter?D3D_DRIVER_TYPE_UNKNOWN:D3D_DRIVER_TYPE_HARDWARE,
    nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&ctx);
   if(adapter)adapter->Release();
+  // The eyes' copies are short work with a deadline: ahead of the game's long frames in the graphics card's queue.
+  IDXGIDevice* priority=nullptr;if(SUCCEEDED(hr)&&SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice),(void**)&priority))){
+   if(FAILED(priority->SetGPUThreadPriority(7)))puts("Graphics card priority refused");priority->Release();}
   return dc && SUCCEEDED(hr);
  }
  void clear(){
@@ -158,8 +167,7 @@ struct Capture{
    old=SelectObject(dc,bmp);
    D3D11_TEXTURE2D_DESC d={};d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
    d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-   if(FAILED(device->CreateTexture2D(&d,nullptr,&tex))||FAILED(device->CreateTexture2D(&d,nullptr,&eyes[0]))||
-      FAILED(device->CreateTexture2D(&d,nullptr,&eyes[1])))return -2;
+   if(FAILED(device->CreateTexture2D(&d,nullptr,&tex)))return -2;
   }
   POINT at={0,0};ClientToScreen(w,&at);
   if(!bridge.launcher){int tag=grab(w,at,bridge);if(tag>=0)return tag;}
@@ -176,9 +184,9 @@ struct Capture{
   renderUI(dc,pixels,width,height,bridge,stereo&&tag<0);
   // A tagged frame holds both eyes side by side; keep it apart from the overlay texture.
   int e=tag>=0?(tag>>8)&1:0;
-  if(tag>=0&&!eyesAs(DXGI_FORMAT_B8G8R8A8_UNORM))return -2;
+  if(tag>=0&&!eyesAs(DXGI_FORMAT_B8G8R8A8_UNORM,width,height))return -2;
   ctx->UpdateSubresource(tag>=0?eyes[e]:tex,0,nullptr,bits,width*4,0);ctx->Flush();
-  if(tag>=0){paired=false;have[e]=true;pose[e]=bridge.sent[tag&255];}
+  if(tag>=0){paired=false;wholePart();have[e]=true;pose[e]=bridge.sent[tag&255];}
   return tag;
  }
 };
@@ -246,6 +254,10 @@ static int run(IVRSystem* sys){
  // Full frames (FullFrames=1, the default): hp2vrhook.dll makes the game draw both eyes in one pass.
  // Without the hook's engine hooks it falls back to Sequential (1: alternate frames) or side-by-side portals (0).
  const int sequentialSetting=opt("Sequential",0,0,1);const bool fullSetting=opt("FullFrames",1,0,1)!=0;
+ // Pixels of each eye's picture in full frames, as the height of a 16:9 window. 1080 gives the lens 2.3 times the pixels of
+ // 0.1 (nothing is drawn beside it any more) and held 72 frames a second in the entrance hall on an RTX 3060 laptop, where
+ // 1440 fell to 45 once SteamVR had shown a menu (it then renders at the headset's full rate and leaves the game less).
+ const int pictureHeight=opt("PictureHeight",1080,720,2160);const double eyePixels=pictureHeight*pictureHeight*16/9.;
  // shortcut: hand fit read from HP2VR.ini for tuning; hard-code it once the hands look right.
  const char* handKeys[8]={"HandPitch","HandYaw","HandRoll","HandMirror","GripX","GripY","GripZ","WandTilt"};
  for(int i=0;i<8;i++)bridge.handFix[i]=opt(handKeys[i],bridge.handFix[i],i==3?0:-65536,i==3?2:65536);
@@ -291,7 +303,7 @@ static int run(IVRSystem* sys){
   if(!rawShown){rawShown=true;HmdMatrix44_t p=sys->GetProjectionMatrix(Eye_Left,.1f,100);
    printf("Headset eye tangents (left right top bottom): L %.3f %.3f %.3f %.3f  R %.3f %.3f %.3f %.3f  projection m12 %.3f\n",
     raw[0][0],raw[0][1],raw[0][2],raw[0][3],raw[1][0],raw[1][1],raw[1][2],raw[1][3],p.m[1][2]);}
-  // The game draws each eye in half the window below the 8 tag rows, with a whole-degree FOV.
+  // The game draws with a whole-degree FOV: each eye in the whole window, or in half of it below the 8 tag rows (portals).
   const double pi=3.14159265358979;
   // HP2 Extended widens every view for screens wider than 4:3 (its "FOV correction"), portals included:
   // it draws tan(FOV/2) * windowAspect/(4/3) across. Measured from head turns: 124 degrees drawn for 108 asked at 16:9.
@@ -305,16 +317,26 @@ static int run(IVRSystem* sys){
   // Each eye is the whole window: full frames ("seq 2", both eyes in one shared frame) and sequential eyes ("seq 1",
   // alternate frames); otherwise both eyes side by side in one frame.
   bool seq=strstr(bridge.info," seq 1")!=nullptr||strstr(bridge.info," seq 2")!=nullptr;
-  double top=area.bottom>16?8.0/area.bottom:0,eyeAspect=aspect/(seq?1:2)/(1-top);
+  double top=!seq&&area.bottom>16?8.0/area.bottom:0,eyeAspect=aspect/(seq?1:2)/(1-top);
   double widen=std::max(1.0,aspect*.75);
   // Ask for the FOV that, once widened, covers the headset; then crop to what each eye needs.
   // Drawing wider than the lenses (15% overscan) was tried for the black edges when turning: more black and ~110 ms lag.
   int deg=int(ceil(360/pi*atan(fitStereo(raw,eyeAspect,box)/widen)));
   double tg=tan(deg*pi/360)*widen;
   eyeBounds(raw,eyeAspect,tg,box);
+  // Full frames: the game keeps the wide view (it culls with it), but only what the lenses show is drawn into the eyes.
+  if(full&&seq&&c.shared.hdr){
+   EyePictures ask=eyePictures(raw,tg,box,aspect,eyePixels);
+   if(memcmp(&ask,&c.shared.hdr->ask,sizeof(ask))){
+    c.shared.hdr->ask=ask;const float* b=ask.box[0];
+    printf("Eye pictures: %ux%u each, of the game's %dx%d view; the lens shows %.0fx%.0f of them\n",ask.w,ask.h,
+     int(area.right),int(area.bottom),(box[0][2]-box[0][0])/(b[2]-b[0])*ask.w,(box[0][3]-box[0][1])/(b[3]-b[1])*ask.h);
+   }
+  }
   bridge.fov=deg*100;
   bridge.halfIpd=int(1000*fabs(sys->GetEyeToHeadTransform(Eye_Right).m[0][3]));
   bridge.frame(sys,tapped[0],aspect,w);
+  if(c.shared.hdr)c.shared.hdr->sent=bridge.frameId;
   bool play=bridge.play;
   static char info[128];
   if(strcmp(info,bridge.info)){strcpy(info,bridge.info);printf("Game canvas: %s (window %dx%d)\n",info,int(area.right),int(area.bottom));}
@@ -331,20 +353,22 @@ static int run(IVRSystem* sys){
   ULONGLONG now=GetTickCount64();
   if(tag>=0)lastTag=now;
   // Every 10 s while playing: new game frames per second, the longest wait for one (a hitch), pose-to-capture lag, capture time.
-  static ULONGLONG statFrom=now,newAt=now,worst=0;static int fresh=0,loops=0,lastId=-1;static double grabSum=0;
+  static ULONGLONG statFrom=now,newAt=now,worst=0;static int fresh=0,loops=0,lastId=-1;static double grabSum=0,widest=0;
   loops++;grabSum+=grabMs;
   if(tag>=0&&(tag&255)!=lastId){lastId=tag&255;fresh++;worst=std::max(worst,now-newAt);newAt=now;bridge.seen(lastId,now);}
   if(now-statFrom>=10000){
-   if(play)printf("Speed: %.0f game frames/s, longest wait %d ms, lag %.0f ms, capture %.1f ms\n",
-    fresh*1000.0/(now-statFrom),int(worst),bridge.lag*1000,grabSum/loops);
-   statFrom=now;fresh=loops=0;worst=0;grabSum=0;
+   if(play)printf("Speed: %.0f game frames/s, longest wait %d ms, lag %.0f ms, capture %.1f ms, eyes %ux%u, turn %.1f degrees\n",
+    fresh*1000.0/(now-statFrom),int(worst),bridge.lag*1000,grabSum/loops,c.eyeW,c.eyeH,widest*180/pi);
+   statFrom=now;fresh=loops=0;worst=0;grabSum=widest=0;
   }
   if(play&&c.have[0]&&(!seq||c.have[1])&&now-lastTag<2000){
    if(shown){o->HideOverlay(id);shown=false;}
    bool pair=seq&&c.paired;
    double yaw=pair&&full&&renderHead.bPoseIsValid?
-    turnAngle(c.pose[0],renderHead.mDeviceToAbsoluteTracking,tg,raw):0;
-   bool prepared=pair&&c.turn.draw(c.device,c.ctx,c.eyes,yaw,tg,top,box);
+    turnAngle(c.pose[0],renderHead.mDeviceToAbsoluteTracking,tg,raw,c.part):0;
+   widest=std::max(widest,fabs(yaw));
+   float uv[2][4];lensBounds(top,box,c.part,uv);
+   bool prepared=pair&&c.turn.draw(c.device,c.ctx,c.eyes,yaw,tg,c.part,uv);
    // Flush the final two eyes together, after the warp or identity copy.
    if(c.paired)c.ctx->Flush();
    if(prepared){static bool said=false;if(!said){puts("Turn correction: stable stereo targets with spare image margins");said=true;}}
@@ -355,8 +379,8 @@ static int run(IVRSystem* sys){
     t.mDeviceToAbsoluteTracking=c.pose[seq?e:0];
     if(prepared){t.handle=c.turn.target[e].Get();if(yaw!=0)t.mDeviceToAbsoluteTracking=turnPose(c.pose[e],yaw);}
     // Left eye in the left half of the frame, right eye in the right half.
-    float u0=seq?box[e][0]:.5f*(e+box[e][0]),u1=seq?box[e][2]:.5f*(e+box[e][2]);
-    VRTextureBounds_t b={u0,float(top+(1-top)*box[e][1]),u1,float(top+(1-top)*box[e][3])};
+    float u0=seq?uv[e][0]:.5f*(e+uv[e][0]),u1=seq?uv[e][2]:.5f*(e+uv[e][2]);
+    VRTextureBounds_t b={u0,uv[e][1],u1,uv[e][3]};
     if(int r=VRCompositor()->Submit(EVREye(e),&t,&b,Submit_TextureWithPose))err=r;
    }
    shadeTo(float(bridge.cfg.fade));hudTo(true,bridge.hud);

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$version = 'HP2VR v0.12'
+$version = 'HP2VR v0.13'
 $root = Split-Path $PSScriptRoot
 $sys = Join-Path $root 'system'
 Set-Location -LiteralPath $sys
@@ -54,6 +54,7 @@ $models = Join-Path $pkg 'Models'
 New-Item -ItemType Directory -Path $models -Force | Out-Null
 $files = @(Get-ChildItem -LiteralPath $src -Filter '*.uc' | ForEach-Object { ,@($_,$classes) })
 $files += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'HP2Controls\Models') -Filter '*.psk' -ErrorAction SilentlyContinue | ForEach-Object { ,@($_,$models) })
+$files += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'HP2Controls\Models') -Filter '*.psa' -ErrorAction SilentlyContinue | ForEach-Object { ,@($_,$models) })
 $files += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'HP2Controls\Models') -Filter '*.bmp' -ErrorAction SilentlyContinue | ForEach-Object { ,@($_,$models) })
 foreach($pair in $files){
   $f = $pair[0]

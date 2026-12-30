@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$version = 'HP2VR v0.11'
+$version = 'HP2VR v0.12'
 $root = Split-Path $PSScriptRoot
 $sys = Join-Path $root 'system'
 Set-Location -LiteralPath $sys

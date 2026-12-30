@@ -20,7 +20,7 @@ Play *Harry Potter and the Chamber of Secrets* (2002, PC) in first person with S
 You need **Harry Potter and the Chamber of Secrets for PC with HP2 Extended**, its UCC compiler, Windows 10 (1903 or newer) or 11, SteamVR, a PC VR headset and two tracked controllers. The game and HP2 Extended are separate downloads. Development and headset testing used a Quest 2 with SteamVR.
 
 1. Back up your saves and close the game and HP2VR. When upgrading, rename your old `HP2VR` folder first. Keep a copy of `HP2VR.ini` if you want to carry over your settings.
-2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.11.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
+2. Open the [latest release](https://github.com/tosawi16/HP2-VR/releases/latest). Under **Assets**, download the ZIP named for HP2VR (for example, `HP2VR-v0.12.zip`) and extract it into the game directory. The two paths below must share the same parent folder.
    ```text
    HP2VR/Launch.cmd
    system/Game.exe

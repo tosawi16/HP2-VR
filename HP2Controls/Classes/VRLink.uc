@@ -69,10 +69,6 @@ var bool VendorFound;
 var int ReplyTicks;
 var float ReplyX,ReplyY;
 var float YesX,YesY,NoX,NoY;
-// Climbing draws Harry invisibly instead of not at all (see UpdateView).
-var bool Climbing;
-var ERenderStyle OldStyle;
-var float OldGlow,OldOpacity;
 // Smoothed floor height for the view (see UpdateView).
 var float SmoothZ;
 var bool SmoothValid;
@@ -379,15 +375,6 @@ function rotator Compose(rotator Base,rotator Local)
     return OrthoRotation(X>>Base,Y>>Base,Z>>Base);
 }
 
-function EndClimb(Harry H)
-{
-    if (!Climbing) return;
-    H.Style=OldStyle;
-    H.ScaleGlow=OldGlow;
-    H.Opacity=OldOpacity;
-    Climbing=False;
-}
-
 function Restore(Harry H)
 {
     AdjustSpeed(H,0);
@@ -395,7 +382,6 @@ function Restore(Harry H)
     FullActive=False;
     HandsPending=False;
     if (!InView) return;
-    EndClimb(H);
     SmoothValid=False;
     if (H.Cam!=None) H.Cam.Enable('Tick');
     H.DrawType=OldDraw;
@@ -543,29 +529,12 @@ function UpdateView(Harry H,float Delta,string Page)
         BodyYaw=H.Cam.rCurrRotation.Yaw;
     }
     if (J>0) AdjustSpeed(H,MoveSpeed);
-    // Climbing moves Harry onto the ledge by the climb animation's root motion, which an undrawn mesh skipped: he only
-    // rose and fell back (confirmed in game). While climbing he is drawn, but additive at 1% opacity: the glow alone
-    // still showed a see-through Harry.
-    // shortcut: not 0% in case the renderer skips fully transparent meshes (and their root motion); check in game.
-    if (H.IsInState('Mounting') || H.IsInState('MountFinish'))
-    {
-        if (!Climbing)
-        {
-            OldStyle=H.Style;
-            OldGlow=H.ScaleGlow;
-            OldOpacity=H.Opacity;
-            Climbing=True;
-        }
-        H.DrawType=OldDraw;
-        H.Style=STY_Translucent;
-        H.ScaleGlow=0;
-        H.Opacity=0.01;
-    }
-    else
-    {
-        EndClimb(H);
-        H.DrawType=DT_None;
-    }
+    H.DrawType=DT_None;
+    // Climbing moves Harry onto the ledge by the climb animation's root motion. The engine measures it from the root's
+    // last position, which only a full animation update starts afresh, and drawing him is what did those updates. Hidden,
+    // every climb after the first began from the end of the one before: back, down, and in the end where he had started.
+    // Asking for a bone does the same update without drawing him.
+    H.BonePos('Move');
     if (OldWeapon!=None) OldWeapon.bHidden=True;
     Body.Yaw=BodyYaw;
     Origin=H.Location;

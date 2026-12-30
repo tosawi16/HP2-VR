@@ -4,7 +4,7 @@ defaultproperties
 {
     DrawType=DT_Mesh
     bHidden=True
-    bUnlit=True
+    AmbientGlow=60
     bCollideActors=False
     bCollideWorld=False
     RemoteRole=ROLE_None

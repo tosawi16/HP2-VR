@@ -1,16 +1,16 @@
 class VRLink extends UdpLink transient;
 
-// Harry's hand (HPModels.skHarryHandMesh) with finger poses baked in by HP2VR's hand script (Models\*.psk):
-// the right hand holds the wand; the left one closes middle-ring-little on grip and the index on the trigger.
-#exec MESH MODELIMPORT MESH=VRHandWand MODELFILE=Models\VRHandWand.psk
-#exec MESH MODELIMPORT MESH=VRHandOpen MODELFILE=Models\VRHandOpen.psk
-#exec MESH MODELIMPORT MESH=VRHandGrip MODELFILE=Models\VRHandGrip.psk
-#exec MESH MODELIMPORT MESH=VRHandIndex MODELFILE=Models\VRHandIndex.psk
-#exec MESH MODELIMPORT MESH=VRHandFist MODELFILE=Models\VRHandFist.psk
+// Harry's hand (HPModels.skHarryHandMesh) and its poses, made by HP2VR's hand script (src\hand\pose.py), which also says
+// how they are placed: 9 rows (grip) of 9 frames (trigger) for the left hand, then the right hand on the wand.
+#exec MESH MODELIMPORT MESH=VRHand MODELFILE=Models\VRHand.psk
+#exec ANIM IMPORT ANIM=VRHandAnims ANIMFILE=Models\VRHand.psa COMPRESS=1 MAXKEYS=999999 IMPORTSEQS=1
+#exec MESH DEFAULTANIM MESH=VRHand ANIM=VRHandAnims
+#exec ANIM DIGEST ANIM=VRHandAnims
+#exec MESH MODELIMPORT MESH=VRSleeve MODELFILE=Models\VRSleeve.psk
 // A fully masked (see-through) texture: VRConsole swaps it in for the cinema borders while the view is in VR.
 #exec TEXTURE IMPORT NAME=VRClear FILE=Models\VRClear.bmp FLAGS=2 MIPS=OFF
 
-var VRProp HandL,HandR,Stick;
+var VRProp HandL,HandR,SleeveL,SleeveR,Stick;
 // Pose for the camera just prepared by UpdateView. DrawWorld is still using the previous camera.
 var vector GripL,GripR,WandBase;
 var rotator LeftRot,RightRot;
@@ -39,14 +39,11 @@ var int PortalScale;
 var int DebugMarks;
 var string CanvasInfo;
 var rotator ViewFacing;
-// Hand mesh turn inside the controller's frame, and the mesh axis (0 X, 1 Y, 2 Z) flipped to make the left hand (from HP2VR.exe).
-var rotator HandFix;
-var int HandMirror,WandTilt,Sequential,SeqEye,SeqFrame,ShownEye,ShownFrame;
+// How far the left hand's fingers have closed for the grip and the trigger, 0 to 1.
+var float CurlGrip,CurlTrigger;
+var int Sequential,SeqEye,SeqFrame,ShownEye,ShownFrame;
 var bool SeqActive;
 var vector SeqPos;
-var vector GripPoint;
-// Wand, Open, Grip, Index, Fist (see the #exec lines above).
-var Mesh HandMeshes[5];
 // Controller buttons held (1 A, 2 X, 4 right trigger) now and on the last packet.
 var int Buttons,OldButtons;
 // Spell lesson arrows from the right stick (HP2VR.exe): a count and the last direction (0 up, 1 down, 2 left, 3 right).
@@ -90,7 +87,6 @@ function AdjustSpeed(Harry H,int Percent)
 
 event PostBeginPlay()
 {
-    local int I;
     Super.PostBeginPlay();
     LinkMode=MODE_Text;
     // Not RMODE_Manual: the x64 IpDrv stores DataPending in the upper half of its resolve pointer,
@@ -98,22 +94,29 @@ event PostBeginPlay()
     ReceiveMode=RMODE_Event;
     if (BindPort(27942)==0)
         Log("HP2VR UDP port unavailable");
-    HandL=Spawn(class'VRProp');
-    HandR=Spawn(class'VRProp');
+    HandL=SpawnProp("VRHand",-1);
+    HandR=SpawnProp("VRHand",1);
+    SleeveL=SpawnProp("VRSleeve",-1);
+    SleeveR=SpawnProp("VRSleeve",1);
+    HandL.AnimSequence='Hand';
+    HandR.AnimSequence='Hand';
+    HandR.AnimFrame=81/82.0;
     Stick=Spawn(class'VRProp');
-    // By name: UCC runs the #exec import after compiling the code, so a literal would not resolve.
-    HandMeshes[0]=Mesh(DynamicLoadObject("HP2Controls.VRHandWand",class'Mesh',True));
-    HandMeshes[1]=Mesh(DynamicLoadObject("HP2Controls.VRHandOpen",class'Mesh',True));
-    HandMeshes[2]=Mesh(DynamicLoadObject("HP2Controls.VRHandGrip",class'Mesh',True));
-    HandMeshes[3]=Mesh(DynamicLoadObject("HP2Controls.VRHandIndex",class'Mesh',True));
-    HandMeshes[4]=Mesh(DynamicLoadObject("HP2Controls.VRHandFist",class'Mesh',True));
-    for (I=0;I<5;I++)
-        if (HandMeshes[I]==None) HandMeshes[I]=SkeletalMesh'HPModels.skHarryHandMesh';
-    HandL.Mesh=HandMeshes[1];
-    HandR.Mesh=HandMeshes[0];
-    HandL.MultiSkins[0]=Texture'HPModels.Skins.skHarryHandTex0';
-    HandR.MultiSkins[0]=HandL.MultiSkins[0];
     Stick.Mesh=SkeletalMesh'HPModels.WandMesh';
+    // Harry's wand is as thick as a broomstick next to his hand (WAND_THIN in pose.py).
+    Stick.DrawScale3D=vect(0.72,0.72,1);
+}
+
+// Side: 1 right, -1 left (the mirror image).
+function VRProp SpawnProp(string MeshName,int Side)
+{
+    local VRProp P;
+    P=Spawn(class'VRProp');
+    // By name: UCC runs the #exec import after compiling the code, so a literal would not resolve.
+    P.Mesh=Mesh(DynamicLoadObject("HP2Controls."$MeshName,class'Mesh',True));
+    P.MultiSkins[0]=Texture'HPModels.Skins.skHarryHandTex0';
+    P.DrawScale3D.Y=Side;
+    return P;
 }
 
 // One packet per tick (IpDrv reads one in RMODE_Event); the companion waits for each reply before sending the next.
@@ -390,6 +393,8 @@ function Restore(Harry H)
     if (OldWeapon!=None) OldWeapon.bHidden=WasHidden;
     HandL.bHidden=True;
     HandR.bHidden=True;
+    SleeveL.bHidden=True;
+    SleeveR.bHidden=True;
     Stick.bHidden=True;
     InView=False;
     InScene=False;
@@ -466,14 +471,8 @@ function UpdateView(Harry H,float Delta,string Page)
         PortalScale=TakeInt(S);
         if (PortalScale<=0) PortalScale=1000;
         DebugMarks=TakeInt(S);
-        HandFix.Pitch=TakeInt(S);
-        HandFix.Yaw=TakeInt(S);
-        HandFix.Roll=TakeInt(S);
-        HandMirror=TakeInt(S);
-        GripPoint.X=TakeInt(S)/10.0;
-        GripPoint.Y=TakeInt(S)/10.0;
-        GripPoint.Z=TakeInt(S)/10.0;
-        WandTilt=TakeInt(S);
+        // Hand tuning numbers of older versions, still sent.
+        for (I=0;I<8;I++) TakeInt(S);
         Sequential=TakeInt(S);
         Buttons=TakeInt(S);
         NewArrows=TakeInt(S);
@@ -591,7 +590,10 @@ function UpdateView(Harry H,float Delta,string Page)
     }
     // Keep aiming on the current controller sample. Only the visible actors wait for the matching camera.
     HideWand=DebugMarks<3 && (Flags & 6)!=6;
-    WandBase=GripR-vector(RightRot)*4;
+    WandBase=GripR-vector(RightRot)*8.5;
+    // The index finger closes in 0.12 s when the trigger (Flags 16) is pressed, the other three when the grip (Flags 8) is.
+    CurlGrip+=FClamp(((Flags>>3)&1)-CurlGrip,-8*Delta,8*Delta);
+    CurlTrigger+=FClamp(((Flags>>4)&1)-CurlTrigger,-8*Delta,8*Delta);
     HandsPending=True;
     if (!FullActive && !SeqActive) ApplyHandPose(); // DrawPortal uses this tick's ViewEye.
     // The eyes are drawn from ViewEye/ViewFacing; the game camera only steers spell targeting, so it follows the wand while aiming.
@@ -615,9 +617,9 @@ function UpdateView(Harry H,float Delta,string Page)
             H.Cam.SetRotation(Facing);
         }
         // Spells fly from WeaponLoc+20*Z(WeaponRot) and the charge glow sits at WeaponLoc-20*Z; Harry's hidden mesh no longer updates them.
-        // WeaponLoc at the VR wand tip (the wand is about 20 units): the spell starts just ahead of it, the glow at the handle.
+        // The wand is 20 units long: while a spell is charged the glow sits at its tip, and the spell starts just ahead of it.
         H.WeaponRot=Compose(RightRot,rot(-16384,0,0));
-        H.WeaponLoc=WandBase+vector(RightRot)*20;
+        H.WeaponLoc=WandBase+vector(RightRot)*(20+20*int(H.bAltFire!=0 && !H.bHarryUsingSword));
         // SpellCursor traces from CamTarget along vForward; the camera's own Tick (off in VR) normally updates both.
         H.Cam.vForward=vector(H.Cam.Rotation);
         if (H.Cam.CamTarget!=None) H.Cam.CamTarget.SetLocation(H.Cam.Location);
@@ -631,31 +633,52 @@ function UpdateView(Harry H,float Delta,string Page)
 }
 
 // In full and sequential modes the engine takes the camera before Console.Tick, then draws the
-// world after Tick. Leave the three actors together at the captured pose until that draw finishes.
+// world after Tick. Leave the actors together at the captured pose until that draw finishes.
 function ApplyHandPose()
 {
     HandsPending=False;
-    HandL.bHidden=DebugMarks<3 && (Flags & 1)==0;
-    HandR.bHidden=DebugMarks<3 && (Flags & 2)==0;
+    PlaceHand(HandL,SleeveL,GripL,LeftRot,-1,DebugMarks<3 && (Flags & 1)==0);
+    PlaceHand(HandR,SleeveR,GripR,RightRot,1,DebugMarks<3 && (Flags & 2)==0);
+    HandL.AnimFrame=(int(CurlGrip*8+0.5)*9+CurlTrigger*8)/82.0;
     Stick.bHidden=HideWand;
-    // The mesh (VRHand.psk) is a right fist: forearm-to-knuckles along +Y, palm facing +X, thumb side +Z,
-    // and a wand through the fist runs along +Z. Mirroring X makes the left hand.
-    // HandFix turns it into the controller frame, WandTilt then pitches it so the wand, leaving the fist
-    // between thumb and index at 45 degrees to the forearm, points along the controller. GripPoint (mesh units)
-    // is the fist centre, put on the controller pivot.
-    // Left hand pose from HP2VR.exe: Flags 8 = grip held, 16 = trigger held.
-    HandL.Mesh=HandMeshes[1+((Flags>>3)&1)+2*((Flags>>4)&1)];
-    HandL.DrawScale3D=vect(1,1,1);
-    if (HandMirror==0) HandL.DrawScale3D.X=-1;
-    else if (HandMirror==2) HandL.DrawScale3D.Z=-1;
-    else HandL.DrawScale3D.Y=-1;
-    HandL.SetRotation(Compose(Compose(LeftRot,rot(1,0,0)*WandTilt),HandFix));
-    HandR.SetRotation(Compose(Compose(RightRot,rot(1,0,0)*WandTilt),HandFix));
-    HandL.SetLocation(GripL-((GripPoint*vect(-1,1,1))>>HandL.Rotation));
-    HandR.SetLocation(GripR-(GripPoint>>HandR.Rotation));
-    // WandMesh runs along local -Z from the handle; the handle sits just behind the fist.
+    // WandMesh runs along local -Z from the handle; the handle ends at the heel of the hand.
     Stick.SetLocation(WandBase);
     Stick.SetRotation(Compose(RightRot,rot(16384,0,0)));
+}
+
+// The hand mesh is made in the controller's own frame. The sleeve runs from the wrist to where the elbow should be.
+function PlaceHand(VRProp Hand,VRProp Sleeve,vector Grip,rotator Rot,int Side,bool Hide)
+{
+    local vector M,Wrist,Ahead,Thumb,Pole,D,Elbow,X,Z;
+    local rotator Body;
+    local float L,A,C;
+    Hand.bHidden=Hide;
+    Sleeve.bHidden=Hide;
+    if (Hide) return;
+    Hand.SetLocation(Grip);
+    Hand.SetRotation(Rot);
+    M=vect(1,1,1);
+    M.Y=Side;
+    // The wrist joint and the hand's own directions in the controller's frame, as printed by pose.py.
+    Wrist=Grip+((vect(-10.71,0.84,1.69)*M)>>Rot);
+    Ahead=(vect(0.821,0.115,-0.559)*M)>>Rot;
+    Thumb=(vect(0.554,0.078,0.829)*M)>>Rot;
+    // Two bones, upper arm 17 and forearm 15 units, from a shoulder below the eyes; the elbow hangs down, back and out.
+    Body.Yaw=ViewFacing.Yaw;
+    Pole=Normal((vect(-0.5,0.35,-1)*M)>>Body);
+    D=Wrist-ViewEye-((vect(-4,10.5,-15)*M)>>Body);
+    L=FClamp(VSize(D),3,31.5);
+    A=(64+L*L)/(2*L);
+    X=Normal(D);
+    Elbow=X*A+Normal(Pole-X*(Pole dot X))*Sqrt(FMax(0,289-A*A));
+    X=Normal(D-Elbow);
+    // A wrist bends about 40 degrees; the guess gives way beyond that.
+    C=X dot Ahead;
+    if (C<0.77) X=Ahead*0.77+Normal(X-Ahead*C)*0.638;
+    Z=Thumb-Pole;
+    Z=Normal(Z-X*(Z dot X));
+    Sleeve.SetLocation(Wrist);
+    Sleeve.SetRotation(OrthoRotation(X,Z cross X,Z));
 }
 
 event Destroyed()
@@ -663,6 +686,8 @@ event Destroyed()
     if (Harry(Owner)!=None) Restore(Harry(Owner));
     if (HandL!=None) HandL.Destroy();
     if (HandR!=None) HandR.Destroy();
+    if (SleeveL!=None) SleeveL.Destroy();
+    if (SleeveR!=None) SleeveR.Destroy();
     if (Stick!=None) Stick.Destroy();
     Super.Destroyed();
 }

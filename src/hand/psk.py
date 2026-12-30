@@ -1,4 +1,4 @@
-"""Minimal PSK (Unreal skeletal mesh) reader/writer: points, wedges, faces, materials, bones, weights."""
+"""Minimal PSK (Unreal skeletal mesh) reader/writer: points, wedges, faces, materials, bones, weights. And a PSA writer."""
 import struct
 
 HEAD = struct.Struct('<20sIII')
@@ -9,6 +9,9 @@ FORMATS = {
     b'MATT0000': '<64sIIiIii',
     b'REFSKELT': '<64sIii4f3f4f',
     b'RAWWEIGHTS': '<fii',
+    b'BONENAMES': '<64sIii4f3f4f',
+    b'ANIMINFO': '<64s64s4i3f3i',
+    b'ANIMKEYS': '<3f4ff',
 }
 
 
@@ -36,3 +39,12 @@ def write(path, chunks):
             fmt = FORMATS.get(cid)
             for r in rows:
                 f.write(struct.pack(fmt, *r))
+
+
+def write_anim(path, name, bones, keys):
+    """One sequence. keys: x, y, z, then the turn (x, y, z, w) and the time of every bone, frame after frame."""
+    n = len(keys) // len(bones)
+    info = [name.encode(), b'None', len(bones), 0, 0, len(keys), 1.0, float(n), 30.0, 0, 0, n]
+    size = {k: struct.calcsize(FORMATS[k]) for k in FORMATS}
+    write(path, {b'ANIMHEAD': (0x1e83b9, 0, []), b'BONENAMES': (0x1e83b9, size[b'BONENAMES'], bones),
+                 b'ANIMINFO': (0x1e83b9, size[b'ANIMINFO'], [info]), b'ANIMKEYS': (0x1e83b9, size[b'ANIMKEYS'], keys)})
